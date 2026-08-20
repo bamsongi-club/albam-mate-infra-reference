@@ -1,0 +1,56 @@
+#cloud-config
+package_update: true
+packages:
+  - curl
+  - python3
+  - xfsprogs
+
+write_files:
+  - path: /etc/albam-mate/node.env
+    owner: root:root
+    permissions: "0644"
+    content: |
+      ALBAM_MATE_NODE=${node_name}
+      ALBAM_MATE_ROLE=${role}
+      DATA_MOUNT=${mount_path}
+  - path: /usr/local/sbin/albam-mate-mount-data
+    owner: root:root
+    permissions: "0750"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      device="${device_path}"
+      mount_path="${mount_path}"
+
+      for attempt in $(seq 1 60); do
+        if [ -b "$device" ]; then
+          break
+        fi
+        sleep 2
+      done
+
+      if [ ! -b "$device" ]; then
+        echo "data volume was not attached in time" >&2
+        exit 1
+      fi
+
+      if ! blkid "$device" >/dev/null 2>&1; then
+        mkfs.xfs "$device"
+      fi
+
+      mkdir -p "$mount_path"
+      uuid=$(blkid -s UUID -o value "$device")
+      if ! grep -q "UUID=$uuid" /etc/fstab; then
+        echo "UUID=$uuid $mount_path xfs defaults,nofail 0 2" >> /etc/fstab
+      fi
+      mount -a
+
+runcmd:
+  - [mkdir, -p, /etc/albam-mate]
+  - [systemctl, enable, --now, amazon-ssm-agent]
+  - [/usr/local/sbin/albam-mate-mount-data]
+
+# Docker and common host configuration are managed by Ansible after SSM is
+# ready. PostgreSQL and Redis configuration, credentials, TLS and Compose
+# startup are deferred until their runtime contracts are confirmed.

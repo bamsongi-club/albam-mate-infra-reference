@@ -1,0 +1,162 @@
+---
+- name: Prepare the isolated OPS-05 chat fixture
+  hosts: postgres_nodes
+  become: true
+  vars:
+    postgres_release_dir: "/opt/albam-mate/releases/{{ release_sha }}/postgres"
+    remote_dir: "/opt/albam-mate-load/ops05-chat/{{ chat_k6_run_id }}"
+    fixture_sql: "{{ remote_dir }}/rooms.sql"
+    fixture_json: "{{ remote_dir }}/fixture.json"
+  tasks:
+    - name: Require the isolated fixed-release chat contract
+      ansible.builtin.assert:
+        that:
+          - load_test_access_enabled | bool
+          - release_sha is match('^[0-9a-f]{40}$')
+          - chat_k6_run_id is match('^[a-z0-9][a-z0-9._-]{0,63}$')
+          - chat_k6_case in ['fanout', 'reconnect', 'send', 'reject', 'rate-user']
+          - lookup('env', 'CHAT_K6_FIXTURE_PASSWORD') | length > 0
+          - lookup('env', 'CHAT_K6_FIXTURE_PASSWORD_HASH') is match('^[{]bcrypt[}][$]2[aby][$].+')
+
+    - name: Prepare and fetch the transient chat fixture
+      block:
+        - name: Create the transient chat fixture workspace
+          ansible.builtin.file:
+            path: "{{ remote_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Upload the application-owned chat fixture SQL
+          ansible.builtin.copy:
+            src: "{{ chat_k6_bundle_dir }}/fixtures/rooms.sql"
+            dest: "{{ fixture_sql }}"
+            owner: root
+            group: root
+            mode: "0600"
+
+        - name: Apply the isolated fixture and create the credential file
+          ansible.builtin.shell:
+            cmd: >-
+              set -euo pipefail;
+              docker compose
+              --env-file /etc/albam-mate/postgres.env
+              -f {{ (postgres_release_dir + '/compose.yml') | quote }}
+              -f {{ (postgres_release_dir + '/compose.override.yml') | quote }}
+              exec -T postgres sh -c
+              'exec psql -X --no-psqlrc -v ON_ERROR_STOP=1 -qAt -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+              -v run_id="$1" -v room_count=1 -v accounts_per_room=11 -v messages_per_room=3
+              -v password_hash="$2" -v password="$3"'
+              _ {{ chat_k6_run_id | quote }}
+              {{ lookup('env', 'CHAT_K6_FIXTURE_PASSWORD_HASH') | quote }}
+              {{ lookup('env', 'CHAT_K6_FIXTURE_PASSWORD') | quote }}
+              < {{ fixture_sql | quote }} > {{ fixture_json | quote }}
+            executable: /bin/bash
+          no_log: true
+          changed_when: true
+
+        - name: Fetch the credential fixture only into the ignored controller workspace
+          ansible.builtin.fetch:
+            src: "{{ fixture_json }}"
+            dest: "{{ chat_k6_controller_dir }}/fixture.json"
+            flat: true
+          no_log: true
+      always:
+        - name: Remove the PostgreSQL-host credential fixture workspace
+          ansible.builtin.file:
+            path: "{{ remote_dir }}"
+            state: absent
+          no_log: true
+
+- name: Run the fixed-release OPS-05 chat contract
+  hosts: load_generators
+  become: true
+  vars:
+    remote_dir: "/opt/albam-mate-load/ops05-chat/{{ chat_k6_run_id }}"
+  tasks:
+    - name: Refuse to overwrite a previous chat run
+      ansible.builtin.stat:
+        path: "{{ remote_dir }}"
+      register: chat_remote_run
+
+    - name: Require a new remote run ID
+      ansible.builtin.assert:
+        that:
+          - not chat_remote_run.stat.exists
+
+    - name: Run and fetch the transient chat contract
+      block:
+        - name: Upload the fixed-release chat bundle
+          ansible.builtin.copy:
+            src: "{{ chat_k6_bundle_dir }}/"
+            dest: "{{ remote_dir }}/"
+            owner: root
+            group: root
+            mode: preserve
+
+        - name: Upload the credential fixture
+          ansible.builtin.copy:
+            src: "{{ chat_k6_controller_dir }}/fixture.json"
+            dest: "{{ remote_dir }}/fixture.json"
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
+
+        - name: Run the selected chat contract case
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/k6
+              - run
+              - --summary-export
+              - "{{ remote_dir }}/k6-summary.json"
+              - "{{ remote_dir }}/{{ chat_k6_scenario_file }}"
+            chdir: "{{ remote_dir }}"
+          environment:
+            K6_BASE_URL: "{{ target_https_url }}"
+            K6_ORIGIN: "{{ target_https_url }}"
+            K6_CHAT_FIXTURE: "{{ remote_dir }}/fixture.json"
+            K6_CHAT_CASE: "{{ 'user' if chat_k6_case == 'rate-user' else chat_k6_case }}"
+          register: chat_k6_run
+          changed_when: true
+          failed_when: false
+
+        - name: Remove the remote credential fixture before artifact transfer
+          ansible.builtin.file:
+            path: "{{ remote_dir }}/fixture.json"
+            state: absent
+          no_log: true
+
+        - name: Save the non-secret k6 console result
+          ansible.builtin.copy:
+            content: |-
+              run_id={{ chat_k6_run_id }}
+              case={{ chat_k6_case }}
+              scenario={{ chat_k6_scenario_file }}
+              k6_exit_code={{ chat_k6_run.rc }}
+              {{ chat_k6_run.stdout }}
+              {{ chat_k6_run.stderr }}
+            dest: "{{ remote_dir }}/k6-console.log"
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Fetch the chat result artifacts
+          ansible.builtin.fetch:
+            src: "{{ remote_dir }}/{{ item }}"
+            dest: "{{ chat_k6_controller_dir }}/{{ item }}"
+            flat: true
+          loop:
+            - k6-summary.json
+            - k6-console.log
+      always:
+        - name: Remove the remote chat transport workspace
+          ansible.builtin.file:
+            path: "{{ remote_dir }}"
+            state: absent
+
+    - name: Report a chat contract failure after retaining artifacts
+      ansible.builtin.fail:
+        msg: "OPS-05 chat {{ chat_k6_case }} failed with k6 rc={{ chat_k6_run.rc }}."
+      when: chat_k6_run.rc != 0

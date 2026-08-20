@@ -1,0 +1,25 @@
+[Unit]
+Description=Sanitize Albam Mate Nginx timing logs for CloudWatch
+Requires=docker.service amazon-cloudwatch-agent.service
+After=docker.service amazon-cloudwatch-agent.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/local/bin/albam-mate-nginx-timing-observer \
+  --app2-host {{ app2_host }} \
+  --environment {{ albam_mate_environment }} \
+  --stack-id {{ albam_mate_stack_id }} \
+  --instance-id {{ inventory_hostname }} \
+  --release-env /etc/albam-mate/app1.nonsecret.env
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/albam-mate /var/log/albam-mate
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 2,
+  "snapshotId": "aws-cloudwatch-p2-observability-2026-08-20-v2",
+  "currency": "USD",
+  "region": "us-east-1",
+  "retrievedAt": "2026-08-20",
+  "sources": [
+    "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/metrics-otel-pricing.html",
+    "https://aws.amazon.com/cloudwatch/pricing/"
+  ],
+  "estimateScope": "all P2 new application OTLP metrics, central logs, alarms and dashboards; existing host observability shown separately",
+  "pricing": {
+    "decimalBytesPerGb": 1000000000,
+    "otelIngestionUsdPerGb": "0.50",
+    "logIngestionUsdPerGb": "0.50",
+    "dashboardUsdPerMonth": "3.00",
+    "standardAlarmUsdPerMetricMonth": "0.10",
+    "metricApiUsdPerMillionSamples": "0.01"
+  },
+  "deploymentGate": {
+    "maximumP2ApplicationMetricSeries": 128,
+    "priceEligibilitySignal": "MISSING"
+  },
+  "p2NewObservability": {
+    "daysPerMonth": 31,
+    "exportIntervalSeconds": 60,
+    "bytesPerDataPoint": 600,
+    "monthlyBudgetUsd": "10.00",
+    "metricApiSamples": null,
+    "standardAlarmMetricCount": 11,
+    "totalDashboardCount": 4,
+    "freeDashboardCount": 3,
+    "metricInventory": [
+      {"meter": "http.server.requests", "seriesPerRelease": null, "dataPointsPerSeriesPerExport": 2, "boundary": "normalized uri, method, status and outcome sets are not closed"},
+      {"meter": "jvm.memory.used", "seriesPerRelease": null, "dataPointsPerSeriesPerExport": 1, "boundary": "library area and id sets are not closed"},
+      {"meter": "jvm.memory.max", "seriesPerRelease": null, "dataPointsPerSeriesPerExport": 1, "boundary": "library area and id sets are not closed"},
+      {"meter": "jvm.gc.pause", "seriesPerRelease": null, "dataPointsPerSeriesPerExport": 2, "boundary": "library action and cause sets are not closed"},
+      {"meter": "jvm.threads.live", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "two application instances"},
+      {"meter": "tomcat.threads.busy", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "one connector on two application instances"},
+      {"meter": "tomcat.threads.current", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "one connector on two application instances"},
+      {"meter": "tomcat.threads.config.max", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "one connector on two application instances"},
+      {"meter": "hikaricp.connections.active", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "one pool on two application instances"},
+      {"meter": "hikaricp.connections.idle", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "one pool on two application instances"},
+      {"meter": "hikaricp.connections.pending", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "one pool on two application instances"},
+      {"meter": "hikaricp.connections.max", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "one pool on two application instances"},
+      {"meter": "hikaricp.connections.timeout", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "one pool on two application instances"},
+      {"meter": "albam.dependency.health", "seriesPerRelease": 8, "dataPointsPerSeriesPerExport": 1, "boundary": "two dependencies on two application instances plus unknown fallback"},
+      {"meter": "albam.telemetry.last_success_age", "seriesPerRelease": null, "dataPointsPerSeriesPerExport": 1, "boundary": "collector ownership and emitted deployment dimensions are not implemented"},
+      {"meter": "auth.request.limiter.rejections", "seriesPerRelease": 8, "dataPointsPerSeriesPerExport": 1, "boundary": "2 family x 2 reason x 2 instances"},
+      {"meter": "auth.request.limiter.capacity.utilization", "seriesPerRelease": 4, "dataPointsPerSeriesPerExport": 1, "boundary": "2 family x 2 instances"},
+      {"meter": "chat.websocket.connections.active", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "two application instances"},
+      {"meter": "chat.websocket.delivery.latency", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 2, "boundary": "two application instances"},
+      {"meter": "chat.websocket.delivery.failures", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "two application instances"},
+      {"meter": "chat.websocket.recovery.messages", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "two application instances"},
+      {"meter": "chat.message.delivery.duration", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 2, "boundary": "two application instances"},
+      {"meter": "chat.message.delivery.failures", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "two application instances"},
+      {"meter": "chat.message.operations", "seriesPerRelease": 6, "dataPointsPerSeriesPerExport": 1, "boundary": "3 outcome x 2 instances"},
+      {"meter": "chat.message.retention.lock.skipped", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "two application instances"},
+      {"meter": "chat.message.retention.rooms.purged", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "two application instances"},
+      {"meter": "chat.message.retention.messages.deleted", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "two application instances"},
+      {"meter": "chat.message.retention.failures", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "two application instances"},
+      {"meter": "chat.message.retention.lease.guard.aborted", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "two application instances"},
+      {"meter": "chat.message.retention.backlog.remaining", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "two application instances"},
+      {"meter": "chat.message.retention.execution.duration", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 2, "boundary": "two application instances"},
+      {"meter": "chat.message.retention.delay", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 2, "boundary": "two application instances"},
+      {"meter": "notification.relay.events", "seriesPerRelease": 6, "dataPointsPerSeriesPerExport": 1, "boundary": "3 outcome x 2 instances"},
+      {"meter": "notification.relay.delivery.duration", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 2, "boundary": "two application instances"},
+      {"meter": "notification.relay.oldest.processable.age", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 1, "boundary": "two application instances"},
+      {"meter": "room.status.correction.runs", "seriesPerRelease": 8, "dataPointsPerSeriesPerExport": 1, "boundary": "4 outcome x 2 instances"},
+      {"meter": "room.status.correction.duration", "seriesPerRelease": 2, "dataPointsPerSeriesPerExport": 2, "boundary": "two application instances"},
+      {"meter": "room.waitlist.operations", "seriesPerRelease": 18, "dataPointsPerSeriesPerExport": 1, "boundary": "3 operation x 3 outcome x 2 instances"},
+      {"meter": "assistant.usage.events", "seriesPerRelease": 528, "dataPointsPerSeriesPerExport": 1, "boundary": "3 provider x 2 model x 2 feature x 2 prompt x 2 schema x 11 status x 2 instances"},
+      {"meter": "assistant.usage.tokens", "seriesPerRelease": 1584, "dataPointsPerSeriesPerExport": 2, "boundary": "assistant usage combinations x 3 token_type"},
+      {"meter": "assistant.usage.latency", "seriesPerRelease": 528, "dataPointsPerSeriesPerExport": 2, "boundary": "assistant usage combinations"},
+      {"meter": "assistant.usage.cost.usd", "seriesPerRelease": 528, "dataPointsPerSeriesPerExport": 2, "boundary": "assistant usage combinations"},
+      {"meter": "assistant.cost.warning.events", "seriesPerRelease": null, "dataPointsPerSeriesPerExport": 1, "boundary": "quota_month grows over retention and is not collector-bounded"}
+    ],
+    "centralLogInventory": [
+      {"name": "operations-application", "groupCount": 2, "retentionDays": 14, "ingestionGbPerGroupMonth": null},
+      {"name": "ops02-nginx-timing", "groupCount": 1, "retentionDays": 14, "ingestionGbPerGroupMonth": null},
+      {"name": "ops03-events", "groupCount": 1, "retentionDays": 14, "ingestionGbPerGroupMonth": null}
+    ]
+  },
+  "existingHostObservability": {
+    "includedInP2Budget": false,
+    "metricCostStatus": "NO_OBSERVATION",
+    "standardAlarmMetricCount": 16,
+    "totalDashboardCount": 1,
+    "boundary": "EC2 and CWAgent host metrics are an existing baseline and require a separate live usage export"
+  }
+}

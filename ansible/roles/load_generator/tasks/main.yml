@@ -1,0 +1,55 @@
+---
+- name: Require a pinned k6 archive checksum
+  ansible.builtin.assert:
+    that:
+      - k6_version | length > 0
+      - k6_archive_sha256 is match('^[0-9a-f]{64}$')
+    fail_msg: "k6_version and the exact 64-character k6_archive_sha256 are required."
+
+- name: Check the load-generator architecture
+  ansible.builtin.assert:
+    that:
+      - ansible_facts["architecture"] == "aarch64"
+    fail_msg: "The managed load generator must use the pinned ARM64 AMI and Graviton instance type."
+
+- name: Download the pinned k6 archive
+  ansible.builtin.get_url:
+    url: "https://github.com/grafana/k6/releases/download/v{{ k6_version }}/k6-v{{ k6_version }}-linux-arm64.tar.gz"
+    dest: "/tmp/k6-v{{ k6_version }}-linux-arm64.tar.gz"
+    checksum: "sha256:{{ k6_archive_sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Create the k6 extraction directory
+  ansible.builtin.file:
+    path: "/opt/k6-v{{ k6_version }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Extract the pinned k6 archive
+  ansible.builtin.unarchive:
+    src: "/tmp/k6-v{{ k6_version }}-linux-arm64.tar.gz"
+    dest: "/opt/k6-v{{ k6_version }}"
+    remote_src: true
+  when: not ansible_check_mode
+
+- name: Install the k6 binary
+  ansible.builtin.copy:
+    src: "/opt/k6-v{{ k6_version }}/k6-v{{ k6_version }}-linux-arm64/k6"
+    dest: /usr/local/bin/k6
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"
+  when: not ansible_check_mode
+
+- name: Create the run workspace
+  ansible.builtin.file:
+    path: /opt/albam-mate-load
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"

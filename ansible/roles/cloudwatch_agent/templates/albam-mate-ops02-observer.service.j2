@@ -1,0 +1,24 @@
+[Unit]
+Description=Publish bounded Albam Mate OPS-02 saturation metrics
+Requires=docker.service amazon-cloudwatch-agent.service
+After=docker.service amazon-cloudwatch-agent.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/local/bin/albam-mate-ops02-observer \
+  --role {{ deployment_role }} \
+  --environment {{ albam_mate_environment }} \
+  --stack-id {{ albam_mate_stack_id }} \
+  --instance-id {{ inventory_hostname }} \
+  --release-env /etc/albam-mate/{{ deployment_role }}.nonsecret.env
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,225 @@
+---
+- name: Stop or start one owner-verified OPS-03 dependency container
+  hosts: postgres_nodes:redis_nodes
+  become: true
+  gather_facts: false
+  vars:
+    ops03_node_role: "{{ deployment_role | default(albam_mate_node) }}"
+    ops03_unit_run_id: "{{ ops03_run_id | replace('.', '-') | replace('_', '-') }}"
+    ops03_marker_path: "/run/albam-mate/ops03-{{ ops03_target_role }}.owner"
+    ops03_cleanup_path: "/run/albam-mate/ops03-{{ ops03_run_id }}-{{ ops03_target_role }}-recovery.py"
+  tasks:
+    - name: Validate the bounded dependency injection contract
+      ansible.builtin.assert:
+        that:
+          - ops03_action in ['stop', 'start']
+          - ops03_target_role in ['postgres', 'redis']
+          - ops03_run_id is match('^[a-z0-9][a-z0-9._-]{0,47}$')
+          - release_sha is match('^[0-9a-f]{40}$')
+        fail_msg: OPS-03 injection requires stop|start, postgres|redis, a bounded Run ID, and one full release SHA.
+      run_once: true
+
+    - name: Read the deployed release identity
+      ansible.builtin.slurp:
+        src: "/etc/albam-mate/{{ ops03_target_role }}.nonsecret.env"
+      register: ops03_release_env
+      when: ops03_node_role == ops03_target_role
+
+    - name: Refuse to stop a container owned by another release
+      ansible.builtin.assert:
+        that:
+          - (ops03_release_env.content | b64decode) is search('(?m)^ALBAM_MATE_RELEASE="?' + release_sha + '"?$')
+        fail_msg: The deployed data node release did not match the fixed OPS-03 release.
+      when: ops03_node_role == ops03_target_role
+
+    - name: Resolve the deployed dependency container before stop
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - --env-file
+          - "/etc/albam-mate/{{ ops03_target_role }}.env"
+          - -f
+          - "/opt/albam-mate/releases/{{ release_sha }}/{{ ops03_target_role }}/compose.yml"
+          - -f
+          - "/opt/albam-mate/releases/{{ release_sha }}/{{ ops03_target_role }}/compose.override.yml"
+          - ps
+          - -q
+          - "{{ ops03_target_role }}"
+      register: ops03_resolved_container
+      changed_when: false
+      failed_when:
+        - ops03_resolved_container.rc != 0 or
+          ops03_resolved_container.stdout is not match('^[0-9a-f]{64}$')
+      when:
+        - ops03_node_role == ops03_target_role
+        - ops03_action == 'stop'
+
+    - name: Read the owner marker before recovery
+      ansible.builtin.slurp:
+        src: "{{ ops03_marker_path }}"
+      register: ops03_owner_marker
+      when:
+        - ops03_node_role == ops03_target_role
+        - ops03_action == 'start'
+
+    - name: Require this Run to own the stopped container
+      ansible.builtin.assert:
+        that:
+          - ((ops03_owner_marker.content | b64decode | from_json).runId) == ops03_run_id
+          - ((ops03_owner_marker.content | b64decode | from_json).target) == ops03_target_role
+          - ((ops03_owner_marker.content | b64decode | from_json).release) == release_sha
+          - ((ops03_owner_marker.content | b64decode | from_json).containerId) is match('^[0-9a-f]{64}$')
+        fail_msg: The stopped dependency is not owned by this OPS-03 Run ID.
+      when:
+        - ops03_node_role == ops03_target_role
+        - ops03_action == 'start'
+
+    - name: Select the owner-scoped dependency container
+      ansible.builtin.set_fact:
+        ops03_container_id: >-
+          {{ ops03_resolved_container.stdout if ops03_action == 'stop'
+             else (ops03_owner_marker.content | b64decode | from_json).containerId }}
+      when: ops03_node_role == ops03_target_role
+
+    - name: Inspect the owner-scoped dependency container
+      ansible.builtin.command:
+        argv: [docker, inspect, "{{ ops03_container_id }}"]
+      register: ops03_container_inspect
+      changed_when: false
+      failed_when:
+        - ops03_container_inspect.rc != 0 or
+          ((ops03_container_inspect.stdout | from_json)[0].Config.Labels['com.docker.compose.project']) != ops03_target_role or
+          ((ops03_container_inspect.stdout | from_json)[0].Config.Labels['com.docker.compose.service']) != ops03_target_role or
+          ((ops03_container_inspect.stdout | from_json)[0].Config.Labels['com.docker.compose.project.config_files']) !=
+            '/opt/albam-mate/releases/' + release_sha + '/' + ops03_target_role + '/compose.yml,' +
+            '/opt/albam-mate/releases/' + release_sha + '/' + ops03_target_role + '/compose.override.yml'
+      when: ops03_node_role == ops03_target_role
+
+    - name: Ensure the injection marker directory exists
+      ansible.builtin.file:
+        path: /run/albam-mate
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      when:
+        - ops03_node_role == ops03_target_role
+        - ops03_action == 'stop'
+
+    - name: Create the dependency owner marker
+      ansible.builtin.copy:
+        content: >-
+          {{ {'runId': ops03_run_id, 'target': ops03_target_role, 'release': release_sha, 'containerId': ops03_container_id} | to_json }}
+        dest: "{{ ops03_marker_path }}"
+        owner: root
+        group: root
+        mode: "0600"
+      when:
+        - ops03_node_role == ops03_target_role
+        - ops03_action == 'stop'
+
+    - name: Install the host-side TTL recovery fallback
+      ansible.builtin.copy:
+        src: ops03-container-recovery.py
+        dest: "{{ ops03_cleanup_path }}"
+        owner: root
+        group: root
+        mode: "0700"
+      when:
+        - ops03_node_role == ops03_target_role
+        - ops03_action == 'stop'
+
+    - name: Schedule the host-side TTL recovery fallback
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - "--unit=albam-mate-ops03-{{ ops03_unit_run_id }}-{{ ops03_target_role }}-recovery"
+          - --on-active=15m
+          - "--timer-property=AccuracySec=1s"
+          - "{{ ops03_cleanup_path }}"
+          - "{{ ops03_marker_path }}"
+          - "{{ ops03_run_id }}"
+      changed_when: true
+      when:
+        - ops03_node_role == ops03_target_role
+        - ops03_action == 'stop'
+
+    - name: Require an active TTL recovery immediately before stop
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - "albam-mate-ops03-{{ ops03_unit_run_id }}-{{ ops03_target_role }}-recovery.timer"
+      changed_when: false
+      when:
+        - ops03_node_role == ops03_target_role
+        - ops03_action == 'stop'
+
+    - name: Stop only the owner-marked dependency container
+      ansible.builtin.command:
+        argv: [docker, stop, --time, "10", "{{ ops03_container_id }}"]
+      changed_when: true
+      when:
+        - ops03_node_role == ops03_target_role
+        - ops03_action == 'stop'
+
+    - name: Verify the owner-marked dependency container stopped
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - --format
+          - "{{ '{{.State.Running}}' }}"
+          - "{{ ops03_container_id }}"
+      register: ops03_stopped_state
+      changed_when: false
+      failed_when: ops03_stopped_state.stdout != 'false'
+      when:
+        - ops03_node_role == ops03_target_role
+        - ops03_action == 'stop'
+
+    - name: Start only the owner-verified container
+      ansible.builtin.command:
+        argv: [docker, start, "{{ ops03_container_id }}"]
+      changed_when: true
+      when:
+        - ops03_node_role == ops03_target_role
+        - ops03_action == 'start'
+
+    - name: Wait for dependency container health after recovery
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - --format
+          - "{{ '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' }}"
+          - "{{ ops03_container_id }}"
+      register: ops03_recovered_health
+      changed_when: false
+      retries: 60
+      delay: 5
+      until: ops03_recovered_health.stdout in ['healthy', 'running']
+      when:
+        - ops03_node_role == ops03_target_role
+        - ops03_action == 'start'
+
+    - name: Stop the TTL recovery fallback after verified recovery
+      ansible.builtin.systemd_service:
+        name: "albam-mate-ops03-{{ ops03_unit_run_id }}-{{ ops03_target_role }}-recovery.timer"
+        state: stopped
+      failed_when: false
+      when:
+        - ops03_node_role == ops03_target_role
+        - ops03_action == 'start'
+
+    - name: Remove owner and fallback files after verified recovery
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ ops03_marker_path }}"
+        - "{{ ops03_cleanup_path }}"
+      when:
+        - ops03_node_role == ops03_target_role
+        - ops03_action == 'start'

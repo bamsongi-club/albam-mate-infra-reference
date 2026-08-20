@@ -1,0 +1,105 @@
+---
+- name: Install OpenSSL
+  ansible.builtin.dnf:
+    name: openssl
+    state: present
+
+- name: Create the run-scoped TLS directory
+  ansible.builtin.file:
+    path: "/etc/albam-mate/tls/{{ albam_mate_stack_id }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Generate the run-scoped private CA
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - req
+      - -x509
+      - -newkey
+      - rsa:2048
+      - -nodes
+      - -days
+      - "8"
+      - -subj
+      - "/CN=Albam Mate {{ albam_mate_stack_id }} Test CA"
+      - -keyout
+      - "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/ca-key.pem"
+      - -out
+      - "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/ca.pem"
+  args:
+    creates: "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/ca.pem"
+  when: not ansible_check_mode
+
+- name: Generate the App1 private key and CSR
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - req
+      - -newkey
+      - rsa:2048
+      - -nodes
+      - -subj
+      - "/CN={{ app1_public_ip }}"
+      - -addext
+      - "subjectAltName=IP:{{ app1_public_ip }}"
+      - -keyout
+      - "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/privkey.pem"
+      - -out
+      - "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/server.csr"
+  args:
+    creates: "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/server.csr"
+  when: not ansible_check_mode
+
+- name: Write the IP SAN extension file
+  ansible.builtin.copy:
+    dest: "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/server.ext"
+    owner: root
+    group: root
+    mode: "0600"
+    content: |
+      subjectAltName=IP:{{ app1_public_ip }}
+      extendedKeyUsage=serverAuth
+  when: not ansible_check_mode
+
+- name: Sign the App1 certificate with the run CA
+  ansible.builtin.command:
+    argv:
+      - openssl
+      - x509
+      - -req
+      - -days
+      - "2"
+      - -in
+      - "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/server.csr"
+      - -CA
+      - "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/ca.pem"
+      - -CAkey
+      - "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/ca-key.pem"
+      - -CAcreateserial
+      - -extfile
+      - "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/server.ext"
+      - -out
+      - "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/fullchain.pem"
+  args:
+    creates: "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/fullchain.pem"
+  when: not ansible_check_mode
+
+- name: Protect TLS private keys
+  ansible.builtin.file:
+    path: "{{ item }}"
+    owner: root
+    group: root
+    mode: "0600"
+  loop:
+    - "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/ca-key.pem"
+    - "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/privkey.pem"
+  when: not ansible_check_mode
+
+- name: Read the public run CA for the load generator
+  ansible.builtin.slurp:
+    src: "/etc/albam-mate/tls/{{ albam_mate_stack_id }}/ca.pem"
+  register: albam_mate_test_ca
+  when: not ansible_check_mode

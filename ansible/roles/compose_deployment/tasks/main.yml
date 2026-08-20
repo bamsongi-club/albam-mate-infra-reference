@@ -1,0 +1,135 @@
+---
+- name: Validate the Compose deployment contract
+  ansible.builtin.assert:
+    that:
+      - deployment_bundle_dir | length > 0
+      - deployment_role in ['postgres', 'redis', 'app1', 'app2']
+      - release_sha is match('^[0-9a-f]{40}$')
+      - ssm_parameter_prefix is match('^/.+')
+      - compose_expected_images | length > 0
+
+- name: Create the release directory
+  ansible.builtin.file:
+    path: "/opt/albam-mate/releases/{{ release_sha }}/{{ deployment_role }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Copy the application-owned Compose file
+  ansible.builtin.copy:
+    src: "{{ deployment_bundle_dir }}/{{ compose_base_file }}"
+    dest: "{{ '/tmp/albam-mate-' + deployment_role + '-compose.yml' if ansible_check_mode else '/opt/albam-mate/releases/' + release_sha + '/' + deployment_role + '/compose.yml' }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Copy the digest-pinning Compose override
+  ansible.builtin.copy:
+    src: "{{ deployment_bundle_dir }}/overrides/{{ compose_override_file }}"
+    dest: "{{ '/tmp/albam-mate-' + deployment_role + '-compose.override.yml' if ansible_check_mode else '/opt/albam-mate/releases/' + release_sha + '/' + deployment_role + '/compose.override.yml' }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Write the non-secret Compose environment
+  ansible.builtin.template:
+    src: nonsecret.env.j2
+    dest: "{{ '/tmp/albam-mate-' + deployment_role + '.nonsecret.env' if ansible_check_mode else '/etc/albam-mate/' + deployment_role + '.nonsecret.env' }}"
+    owner: root
+    group: root
+    mode: "0600"
+
+- name: Retrieve SecureString values without exposing them to Ansible output
+  ansible.builtin.shell:
+    cmd: >-
+      set -euo pipefail;
+      aws ssm get-parameters-by-path
+      --path {{ ssm_parameter_prefix | quote }}
+      --recursive --with-decryption --output json |
+      python3 -c 'import json,re,sys; data=json.load(sys.stdin); items=sorted(data.get("Parameters", []), key=lambda p:p["Name"]); [print(p["Name"].rsplit("/",1)[-1]+"="+json.dumps(p["Value"])) for p in items if re.fullmatch(r"[A-Z][A-Z0-9_]*",p["Name"].rsplit("/",1)[-1])]'
+      > /etc/albam-mate/{{ deployment_role }}.secret.env;
+      chmod 0600 /etc/albam-mate/{{ deployment_role }}.secret.env
+    executable: /bin/bash
+  no_log: true
+  when: not ansible_check_mode
+  changed_when: true
+
+- name: Assemble the role environment file
+  ansible.builtin.shell:
+    cmd: >-
+      set -euo pipefail;
+      cat /etc/albam-mate/{{ deployment_role }}.nonsecret.env
+      /etc/albam-mate/{{ deployment_role }}.secret.env
+      > /etc/albam-mate/{{ deployment_role }}.env;
+      chmod 0600 /etc/albam-mate/{{ deployment_role }}.env
+    executable: /bin/bash
+  no_log: true
+  when: not ansible_check_mode
+  changed_when: true
+
+- name: Authenticate Docker to the application ECR registry
+  ansible.builtin.shell:
+    cmd: >-
+      set -euo pipefail;
+      aws ecr get-login-password --region {{ aws_region | quote }} |
+      docker login --username AWS --password-stdin {{ ecr_registry | quote }}
+    executable: /bin/bash
+  no_log: true
+  when: not ansible_check_mode and deployment_role in ['app1', 'app2']
+  changed_when: true
+
+- name: Validate the merged Compose configuration
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - --env-file
+      - "/etc/albam-mate/{{ deployment_role }}.env"
+      - -f
+      - "/opt/albam-mate/releases/{{ release_sha }}/{{ deployment_role }}/compose.yml"
+      - -f
+      - "/opt/albam-mate/releases/{{ release_sha }}/{{ deployment_role }}/compose.override.yml"
+      - config
+      - --quiet
+  when: not ansible_check_mode
+  changed_when: false
+
+- name: Start the role containers and wait for health checks
+  ansible.builtin.command:
+    argv:
+      - docker
+      - compose
+      - --env-file
+      - "/etc/albam-mate/{{ deployment_role }}.env"
+      - -f
+      - "/opt/albam-mate/releases/{{ release_sha }}/{{ deployment_role }}/compose.yml"
+      - -f
+      - "/opt/albam-mate/releases/{{ release_sha }}/{{ deployment_role }}/compose.override.yml"
+      - up
+      - -d
+      - --force-recreate
+      - --wait
+  when: not ansible_check_mode
+  changed_when: true
+
+- name: Verify each running container was configured with the pinned digest
+  ansible.builtin.shell:
+    cmd: >-
+      set -euo pipefail;
+      container_id="$(docker compose
+      --env-file /etc/albam-mate/{{ deployment_role }}.env
+      -f /opt/albam-mate/releases/{{ release_sha }}/{{ deployment_role }}/compose.yml
+      -f /opt/albam-mate/releases/{{ release_sha }}/{{ deployment_role }}/compose.override.yml
+      ps -q {{ item.key }})";
+      test -n "$container_id";
+      test "$(docker inspect "$container_id" --format '{% raw %}{{.Config.Image}}{% endraw %}')" = {{ item.value | quote }};
+      expected_image_id="$(docker image inspect {{ item.value | quote }} --format '{% raw %}{{.Id}}{% endraw %}')";
+      actual_image_id="$(docker inspect "$container_id" --format '{% raw %}{{.Image}}{% endraw %}')";
+      test "$actual_image_id" = "$expected_image_id"
+    executable: /bin/bash
+  loop: "{{ compose_expected_images | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: not ansible_check_mode
+  changed_when: false

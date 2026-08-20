@@ -1,0 +1,23 @@
+#cloud-config
+package_update: true
+packages:
+  - curl
+  - python3
+
+write_files:
+  - path: /etc/albam-mate/node.env
+    owner: root:root
+    permissions: "0644"
+    content: |
+      ALBAM_MATE_NODE=${node_name}
+      ALBAM_MATE_ROLE=${node_role}
+      APP_PORT=${app_port}
+      JAVA_TOOL_OPTIONS=-Xmx${jvm_max_heap}
+
+runcmd:
+  - [mkdir, -p, /opt/albam-mate/app]
+  - [systemctl, enable, --now, amazon-ssm-agent]
+
+# Docker and common host configuration are managed by Ansible after SSM is
+# ready. The application image, production.env, TLS contract and health
+# endpoint remain explicit deployment inputs.

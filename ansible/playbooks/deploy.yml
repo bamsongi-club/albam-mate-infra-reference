@@ -1,0 +1,208 @@
+---
+- name: Deploy PostgreSQL from the application-owned Compose bundle
+  hosts: postgres_nodes
+  become: true
+  serial: 1
+  roles:
+    - role: compose_deployment
+      deployment_role: postgres
+      compose_base_file: compose.db.yml
+      compose_override_file: compose.db.override.yml
+      compose_expected_images:
+        postgres: "{{ postgres_image }}"
+      compose_environment:
+        ALBAM_MATE_RELEASE: "{{ release_sha }}"
+        ALBAM_MATE_LOG_MAX_FILES: "5"
+        ALBAM_MATE_LOG_MAX_SIZE: 10m
+
+- name: Deploy Redis from the application-owned Compose bundle
+  hosts: redis_nodes
+  become: true
+  serial: 1
+  roles:
+    - role: compose_deployment
+      deployment_role: redis
+      compose_base_file: compose.redis.yml
+      compose_override_file: compose.redis.override.yml
+      compose_expected_images:
+        redis: "{{ redis_image }}"
+      compose_environment:
+        ALBAM_MATE_RELEASE: "{{ release_sha }}"
+        ALBAM_MATE_LOG_MAX_FILES: "5"
+        ALBAM_MATE_LOG_MAX_SIZE: 10m
+
+- name: Deploy App2 before the public entry node
+  hosts: app_nodes:!nginx_nodes
+  become: true
+  serial: 1
+  pre_tasks:
+    - name: Create the App2 observability log directory
+      ansible.builtin.file:
+        path: /var/log/albam-mate
+        state: directory
+        owner: "10001"
+        group: "10001"
+        mode: "0750"
+  roles:
+    - role: compose_deployment
+      deployment_role: app2
+      compose_base_file: compose.app2.yml
+      compose_override_file: compose.app2.override.yml
+      compose_expected_images:
+        spring: "{{ backend_image }}"
+      compose_environment:
+        ALBAM_MATE_IMAGE_NAMESPACE: "{{ image_namespace }}"
+        ALBAM_MATE_RELEASE: "{{ release_sha }}"
+        ALBAM_MATE_ENVIRONMENT: "{{ deployment_profile }}"
+        ALBAM_MATE_STACK_ID: "{{ albam_mate_stack_id }}"
+        ALBAM_MATE_INSTANCE_ID: "{{ inventory_hostname }}"
+        ALBAM_MATE_OBSERVABILITY_LOG_PATH: /var/log/albam-mate
+        ALBAM_MATE_DB_HOST: "{{ postgres_host }}"
+        ALBAM_MATE_DB_PORT: "5432"
+        ALBAM_MATE_DB_MAXIMUM_POOL_SIZE: "8"
+        ALBAM_MATE_DB_MINIMUM_IDLE: "2"
+        ALBAM_MATE_REDIS_HOST: "{{ redis_host }}"
+        ALBAM_MATE_REDIS_PORT: "6379"
+        ALBAM_MATE_LOGIN_LIMIT: "{{ '20000' if deployment_profile == 'performance' else '30' }}"
+        APP_SECURITY_AUTHREQUEST_LOGINFAILURELIMIT: "{{ '20000' if deployment_profile == 'performance' else '5' }}"
+        APP_SECURITY_AUTHREQUEST_SIGNUPLIMIT: "5"
+        APP_SECURITY_AUTHREQUEST_HASHSLOTS: "4"
+        APP_SECURITY_PASSWORD_BCRYPTCOST: "10"
+        APP_NOTIFICATION_RELAY_POLLINTERVAL: 5s
+        APP_NOTIFICATION_RELAY_MAXEVENTSPERRUN: "50"
+        JDK_JAVA_OPTIONS: -Xmx256m
+        MANAGEMENT_SERVER_PORT: "9090"
+        MANAGEMENT_SERVER_ADDRESS: 127.0.0.1
+        MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,metrics
+        ALBAM_MATE_OTLP_METRICS_URL: http://host.docker.internal:4318/v1/metrics
+        ALBAM_MATE_ENVIRONMENT: "{{ albam_mate_environment }}"
+        ALBAM_MATE_STACK_ID: "{{ albam_mate_stack_id }}"
+        ALBAM_MATE_ROLE: app2
+        ALBAM_MATE_INSTANCE_ID: "{{ inventory_hostname }}"
+        ALBAM_MATE_OBSERVABILITY_LOG_PATH: /var/log/albam-mate
+        SERVER_TOMCAT_MBEANREGISTRY_ENABLED: "true"
+        ALBAM_MATE_CHAT_WEBSOCKET_ALLOWED_ORIGIN: "{{ target_https_url if external_access_enabled | bool else '' }}"
+        ALBAM_MATE_LOG_MAX_FILES: "5"
+        ALBAM_MATE_LOG_MAX_SIZE: 10m
+
+- name: Generate the run TLS material and deploy App1
+  hosts: nginx_nodes
+  become: true
+  serial: 1
+  pre_tasks:
+    - name: Create the App1 observability log directory
+      ansible.builtin.file:
+        path: /var/log/albam-mate
+        state: directory
+        owner: "10001"
+        group: "10001"
+        mode: "0750"
+
+    - name: Generate test-only TLS material
+      ansible.builtin.include_role:
+        name: test_tls
+  roles:
+    - role: compose_deployment
+      deployment_role: app1
+      compose_base_file: compose.production.yml
+      compose_override_file: compose.production.override.yml
+      compose_expected_images:
+        spring: "{{ backend_image }}"
+        web: "{{ web_image }}"
+      compose_environment:
+        ALBAM_MATE_IMAGE_NAMESPACE: "{{ image_namespace }}"
+        ALBAM_MATE_RELEASE: "{{ release_sha }}"
+        ALBAM_MATE_ENVIRONMENT: "{{ deployment_profile }}"
+        ALBAM_MATE_STACK_ID: "{{ albam_mate_stack_id }}"
+        ALBAM_MATE_INSTANCE_ID: "{{ inventory_hostname }}"
+        ALBAM_MATE_OBSERVABILITY_LOG_PATH: /var/log/albam-mate
+        ALBAM_MATE_DB_HOST: "{{ postgres_host }}"
+        ALBAM_MATE_DB_PORT: "5432"
+        ALBAM_MATE_DB_MAXIMUM_POOL_SIZE: "8"
+        ALBAM_MATE_DB_MINIMUM_IDLE: "2"
+        ALBAM_MATE_REDIS_HOST: "{{ redis_host }}"
+        ALBAM_MATE_REDIS_PORT: "6379"
+        ALBAM_MATE_LOGIN_LIMIT: "{{ '20000' if deployment_profile == 'performance' else '30' }}"
+        APP_SECURITY_AUTHREQUEST_LOGINFAILURELIMIT: "{{ '20000' if deployment_profile == 'performance' else '5' }}"
+        APP_SECURITY_AUTHREQUEST_SIGNUPLIMIT: "5"
+        APP_SECURITY_AUTHREQUEST_HASHSLOTS: "4"
+        APP_SECURITY_PASSWORD_BCRYPTCOST: "10"
+        APP_NOTIFICATION_RELAY_POLLINTERVAL: 5s
+        APP_NOTIFICATION_RELAY_MAXEVENTSPERRUN: "50"
+        JDK_JAVA_OPTIONS: -Xmx256m
+        MANAGEMENT_SERVER_PORT: "9090"
+        MANAGEMENT_SERVER_ADDRESS: 127.0.0.1
+        MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,metrics
+        ALBAM_MATE_OTLP_METRICS_URL: http://host.docker.internal:4318/v1/metrics
+        ALBAM_MATE_ENVIRONMENT: "{{ albam_mate_environment }}"
+        ALBAM_MATE_STACK_ID: "{{ albam_mate_stack_id }}"
+        ALBAM_MATE_ROLE: app1
+        ALBAM_MATE_INSTANCE_ID: "{{ inventory_hostname }}"
+        ALBAM_MATE_OBSERVABILITY_LOG_PATH: /var/log/albam-mate
+        SERVER_TOMCAT_MBEANREGISTRY_ENABLED: "true"
+        ALBAM_MATE_APP2_HOST: "{{ app2_host }}"
+        ALBAM_MATE_HTTPS_BIND_ADDRESS: "{{ '0.0.0.0' if external_access_enabled | bool else '127.0.0.1' }}"
+        ALBAM_MATE_CHAT_WEBSOCKET_ALLOWED_ORIGIN: "{{ target_https_url if external_access_enabled | bool else '' }}"
+        ALBAM_MATE_TLS_PATH: "/etc/albam-mate/tls/{{ albam_mate_stack_id }}"
+        ALBAM_MATE_WEB_MEMORY_LIMIT: 128m
+        ALBAM_MATE_LOG_MAX_FILES: "5"
+        ALBAM_MATE_LOG_MAX_SIZE: 10m
+  post_tasks:
+    - name: Require the closed or open App1 listener to route to both backends
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          upstreams="$(
+            for attempt in $(seq 1 30); do
+              curl --fail --silent --show-error --max-time 10 \
+                --cacert /etc/albam-mate/tls/{{ albam_mate_stack_id }}/ca.pem \
+                --resolve {{ app1_public_ip }}:443:127.0.0.1 \
+                --dump-header - --output /dev/null \
+                {{ (target_https_url + '/api/games?size=1') | quote }} |
+                awk -F ': ' 'tolower($1) == "x-albam-mate-upstream" { gsub("\\r", "", $2); print $2 }'
+            done | sort -u
+          )"
+          test "$(printf '%s\n' "$upstreams" | sed '/^$/d' | wc -l)" -eq 2
+        executable: /bin/bash
+      when: not ansible_check_mode
+      changed_when: false
+
+- name: Trust the run CA on the managed load generator
+  hosts: load_generators
+  become: true
+  roles:
+    - role: load_generator_trust
+
+- name: Verify the direct HTTPS path when the test window is open
+  hosts: load_generators
+  become: true
+  tasks:
+    - name: Require a verified HTTPS response without certificate bypass
+      ansible.builtin.command:
+        argv:
+          - curl
+          - --fail
+          - --silent
+          - --show-error
+          - --max-time
+          - "10"
+          - "{{ target_https_url }}/api/games?size=1"
+      when: load_test_access_enabled | bool
+      changed_when: false
+
+    - name: Require repeated HTTPS requests to observe both App1 and App2 upstreams
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          upstreams="$(
+            for attempt in $(seq 1 30); do
+              curl --fail --silent --show-error --max-time 10 \
+                --dump-header - --output /dev/null \
+                {{ (target_https_url + '/api/games?size=1') | quote }} |
+                awk -F ': ' 'tolower($1) == "x-albam-mate-upstream" { gsub("\\r", "", $2); print $2 }'
+            done | sort -u
+          )"
+          test "$(printf '%s\n' "$upstreams" | sed '/^$/d' | wc -l)" -eq 2
+        executable: /bin/bash
+      when: load_test_access_enabled | bool
+      changed_when: false

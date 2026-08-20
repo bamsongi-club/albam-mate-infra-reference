@@ -1,0 +1,883 @@
+---
+- name: Transport the application-owned ROOM prepare SQL
+  hosts: postgres_nodes
+  become: true
+  tags: [room-k6-prepare]
+  vars:
+    postgres_release_dir: "/opt/albam-mate/releases/{{ release_sha }}/postgres"
+    room_k6_remote_dir: "/opt/albam-mate-load/room-k6/{{ room_k6_run_id }}/{{ room_k6_fixture_id }}"
+    room_k6_remote_prepare_sql: "{{ room_k6_remote_dir }}/prepare.sql"
+    room_k6_remote_prepare_output: "{{ room_k6_remote_dir }}/prepare.stdout"
+    room_k6_remote_prepare_stderr: "{{ room_k6_remote_dir }}/prepare.stderr"
+    room_k6_prepare_failure_artifacts:
+      - { remote: "{{ room_k6_remote_prepare_output }}", local: "prepare.stdout" }
+      - { remote: "{{ room_k6_remote_prepare_stderr }}", local: "prepare.stderr" }
+  tasks:
+    - name: Require the portable ROOM bundle and prepare exit-code destination
+      ansible.builtin.assert:
+        that:
+          - room_k6_bundle_dir is defined
+          - room_k6_prepare_exit_code_file is defined
+
+    # 이 작업공간은 SQL과 raw 출력의 전송 경계다. fixture 행을 정리하지 않는다.
+    - name: Run only the application-owned prepare SQL through a transient workspace
+      block:
+        - name: Create the remote ROOM prepare workspace
+          ansible.builtin.file:
+            path: "{{ room_k6_remote_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Stage the application-owned prepare SQL
+          ansible.builtin.copy:
+            src: "{{ room_k6_bundle_dir }}/prepare.sql"
+            dest: "{{ room_k6_remote_prepare_sql }}"
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
+
+        - name: Execute the application-owned prepare SQL through deployed PostgreSQL
+          ansible.builtin.shell:
+            cmd: >-
+              set -o pipefail;
+              docker compose
+              --env-file /etc/albam-mate/postgres.env
+              -f {{ (postgres_release_dir + '/compose.yml') | quote }}
+              -f {{ (postgres_release_dir + '/compose.override.yml') | quote }}
+              exec -T postgres sh -c
+              'exec psql -X --no-psqlrc -v ON_ERROR_STOP=1 -q -f - -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+              < {{ room_k6_remote_prepare_sql | quote }}
+              > {{ room_k6_remote_prepare_output | quote }}
+              2> {{ room_k6_remote_prepare_stderr | quote }};
+              exit "$?"
+            executable: /bin/bash
+          register: room_k6_prepare
+          changed_when: true
+          failed_when: false
+          no_log: true
+
+        - name: Persist the raw ROOM prepare exit code for the controller
+          ansible.builtin.copy:
+            content: "{{ room_k6_prepare.rc }}\n"
+            dest: "{{ room_k6_prepare_exit_code_file }}"
+            mode: "0600"
+          delegate_to: localhost
+          become: false
+          no_log: true
+
+      always:
+        - name: Inspect available raw ROOM prepare failure artifacts
+          ansible.builtin.stat:
+            path: "{{ item.remote }}"
+          loop: "{{ room_k6_prepare_failure_artifacts }}"
+          when: room_k6_prepare is defined and room_k6_prepare.rc != 0
+          register: room_k6_prepare_failure_artifact_stats
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: Fetch available raw ROOM prepare failure artifacts before workspace removal
+          ansible.builtin.fetch:
+            src: "{{ item.item.remote }}"
+            dest: "{{ room_k6_bundle_dir }}/{{ item.item.local }}"
+            flat: true
+          loop: "{{ room_k6_prepare_failure_artifact_stats.results | default([]) }}"
+          when: item.stat.exists | default(false)
+          register: room_k6_prepare_failure_artifact_fetches
+          ignore_errors: true
+          no_log: true
+
+        - name: Remove only the remote ROOM prepare transport workspace
+          ansible.builtin.file:
+            path: "{{ room_k6_remote_dir }}"
+            state: absent
+          no_log: true
+
+    - name: Fail when ROOM prepare failure artifact fetch did not complete
+      ansible.builtin.fail:
+        msg: >-
+          ROOM prepare raw artifact fetch failed after the SQL result was recorded.
+          The controller exit code, if present, remains separate; the temporary remote workspace was removed.
+      when: >-
+        room_k6_prepare_failure_artifact_fetches is defined and
+        (room_k6_prepare_failure_artifact_fetches.results | default([])
+        | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+        | list | length) > 0
+
+    - name: Fail after retaining the ROOM prepare failure artifacts
+      ansible.builtin.fail:
+        msg: >-
+          ROOM prepare SQL failed. The controller exit code and any available raw stdout/stderr
+          artifacts were collected before the temporary remote workspace was removed.
+      when: room_k6_prepare is defined and room_k6_prepare.rc != 0
+
+- name: Transport the application-owned ROOM resource query SQL
+  hosts: postgres_nodes
+  become: true
+  tags: [room-k6-resource-query]
+  vars:
+    postgres_release_dir: "/opt/albam-mate/releases/{{ release_sha }}/postgres"
+    room_k6_remote_dir: "/opt/albam-mate-load/room-k6/{{ room_k6_run_id }}/{{ room_k6_fixture_id }}"
+    room_k6_remote_resource_query_sql: "{{ room_k6_remote_dir }}/resource-query.sql"
+    room_k6_remote_resource_output: "{{ room_k6_remote_dir }}/resource-output.json"
+    room_k6_remote_resource_stderr: "{{ room_k6_remote_dir }}/resource-query.stderr"
+    room_k6_resource_query_failure_artifacts:
+      - { remote: "{{ room_k6_remote_resource_output }}", local: "resource-output.json" }
+      - { remote: "{{ room_k6_remote_resource_stderr }}", local: "resource-query.stderr" }
+  tasks:
+    - name: Require the portable ROOM bundle and resource-query exit-code destination
+      ansible.builtin.assert:
+        that:
+          - room_k6_bundle_dir is defined
+          - room_k6_resource_query_exit_code_file is defined
+
+    - name: Run only the application-owned resource query through a transient workspace
+      block:
+        - name: Create the remote ROOM resource-query workspace
+          ansible.builtin.file:
+            path: "{{ room_k6_remote_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Stage the application-owned resource query SQL
+          ansible.builtin.copy:
+            src: "{{ room_k6_bundle_dir }}/resource-query.sql"
+            dest: "{{ room_k6_remote_resource_query_sql }}"
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
+
+        - name: Execute the application-owned resource query through deployed PostgreSQL
+          ansible.builtin.shell:
+            cmd: >-
+              set -o pipefail;
+              docker compose
+              --env-file /etc/albam-mate/postgres.env
+              -f {{ (postgres_release_dir + '/compose.yml') | quote }}
+              -f {{ (postgres_release_dir + '/compose.override.yml') | quote }}
+              exec -T postgres sh -c
+              'exec psql -X --no-psqlrc -v ON_ERROR_STOP=1 -q -A -t -f - -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+              < {{ room_k6_remote_resource_query_sql | quote }}
+              > {{ room_k6_remote_resource_output | quote }}
+              2> {{ room_k6_remote_resource_stderr | quote }};
+              exit "$?"
+            executable: /bin/bash
+          register: room_k6_resource_query
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: Persist the raw ROOM resource-query exit code for the controller
+          ansible.builtin.copy:
+            content: "{{ room_k6_resource_query.rc }}\n"
+            dest: "{{ room_k6_resource_query_exit_code_file }}"
+            mode: "0600"
+          delegate_to: localhost
+          become: false
+          no_log: true
+
+        - name: Fetch the raw ROOM resource-query output before transport cleanup
+          ansible.builtin.fetch:
+            src: "{{ item.remote }}"
+            dest: "{{ room_k6_bundle_dir }}/{{ item.local }}"
+            flat: true
+          loop:
+            - { remote: "{{ room_k6_remote_resource_output }}", local: "resource-output.json" }
+          when: room_k6_resource_query.rc == 0
+          register: room_k6_resource_query_output_fetches
+          ignore_errors: true
+          no_log: true
+
+        - name: Record ROOM resource-query output fetch failures in the controller bundle
+          ansible.builtin.copy:
+            content: >-
+              {{ {
+                'schemaVersion': 1,
+                'phase': 'resourceQueryArtifactFetch',
+                'remoteWorkspace': room_k6_remote_dir,
+                'failedArtifacts': room_k6_resource_query_output_fetches.results | default([])
+                  | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+                  | map(attribute='item') | map(attribute='local') | list
+              } | to_nice_json }}
+            dest: "{{ room_k6_bundle_dir }}/resource-query-fetch-failure.json"
+            mode: "0600"
+          delegate_to: localhost
+          become: false
+          when: >-
+            room_k6_resource_query_output_fetches is defined and
+            (room_k6_resource_query_output_fetches.results | default([])
+            | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+            | list | length) > 0
+          no_log: true
+      always:
+        - name: Inspect available raw ROOM resource-query failure artifacts
+          ansible.builtin.stat:
+            path: "{{ item.remote }}"
+          loop: "{{ room_k6_resource_query_failure_artifacts }}"
+          when: room_k6_resource_query is defined and room_k6_resource_query.rc != 0
+          register: room_k6_resource_query_failure_artifact_stats
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: Fetch available raw ROOM resource-query failure artifacts before workspace removal
+          ansible.builtin.fetch:
+            src: "{{ item.item.remote }}"
+            dest: "{{ room_k6_bundle_dir }}/{{ item.item.local }}"
+            flat: true
+          loop: "{{ room_k6_resource_query_failure_artifact_stats.results | default([]) }}"
+          when: item.stat.exists | default(false)
+          register: room_k6_resource_query_failure_artifact_fetches
+          ignore_errors: true
+          no_log: true
+
+        - name: Remove only the remote ROOM resource-query transport workspace after raw SQL failure artifact processing or output fetch success
+          ansible.builtin.file:
+            path: "{{ room_k6_remote_dir }}"
+            state: absent
+          when: >-
+            room_k6_resource_query is not defined or
+            room_k6_resource_query.rc != 0 or
+            (room_k6_resource_query_output_fetches is defined and
+            (room_k6_resource_query_output_fetches.results | default([])
+            | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+            | list | length) == 0)
+          no_log: true
+
+    - name: Fail when raw ROOM resource-query output fetch did not complete
+      ansible.builtin.fail:
+        msg: >-
+          ROOM resource-query raw output fetch failed after the SQL result was recorded.
+          The controller bundle contains resource-query-fetch-failure.json;
+          the remote ROOM resource-query workspace was retained for recovery.
+      when: >-
+        room_k6_resource_query is defined and
+        room_k6_resource_query.rc == 0 and
+        room_k6_resource_query_output_fetches is defined and
+        (room_k6_resource_query_output_fetches.results | default([])
+        | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+        | list | length) > 0
+
+    - name: Fail when ROOM resource-query failure artifact fetch did not complete
+      ansible.builtin.fail:
+        msg: >-
+          ROOM resource-query raw artifact fetch failed after the SQL result was recorded.
+          The controller exit code, if present, remains separate; the temporary remote workspace was removed.
+      when: >-
+        room_k6_resource_query_failure_artifact_fetches is defined and
+        (room_k6_resource_query_failure_artifact_fetches.results | default([])
+        | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+        | list | length) > 0
+
+    - name: Fail after retaining ROOM resource-query failure artifacts
+      ansible.builtin.fail:
+        msg: >-
+          ROOM resource query failed. The controller exit code and any available raw stdout/stderr
+          artifacts were collected before the temporary remote workspace was removed.
+      when: room_k6_resource_query is defined and room_k6_resource_query.rc != 0
+
+- name: Capture an application-owned raw ROOM snapshot
+  hosts: postgres_nodes
+  become: true
+  tags: [room-k6-snapshot]
+  vars:
+    postgres_release_dir: "/opt/albam-mate/releases/{{ release_sha }}/postgres"
+    room_k6_remote_dir: "/opt/albam-mate-load/room-k6/{{ room_k6_run_id }}/{{ room_k6_fixture_id }}"
+    room_k6_remote_snapshot_sql: "{{ room_k6_remote_dir }}/snapshot.sql"
+    room_k6_remote_snapshot_output: "{{ room_k6_remote_dir }}/{{ room_k6_snapshot_name }}"
+    room_k6_remote_snapshot_stderr: "{{ room_k6_remote_dir }}/snapshot.stderr"
+    room_k6_snapshot_failure_artifacts:
+      - { remote: "{{ room_k6_remote_snapshot_output }}", local: "{{ room_k6_snapshot_name }}" }
+      - { remote: "{{ room_k6_remote_snapshot_stderr }}", local: "{{ room_k6_snapshot_name }}.stderr" }
+  tasks:
+    - name: Require a named ROOM snapshot and controller exit-code destination
+      ansible.builtin.assert:
+        that:
+          - room_k6_bundle_dir is defined
+          - room_k6_snapshot_name in ['before-snapshot.json', 'after-snapshot.json']
+          - room_k6_snapshot_exit_code_file is defined
+
+    - name: Run only the application-owned snapshot SQL through a transient workspace
+      block:
+        - name: Create the remote ROOM snapshot workspace
+          ansible.builtin.file:
+            path: "{{ room_k6_remote_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Stage the application-owned snapshot SQL
+          ansible.builtin.copy:
+            src: "{{ room_k6_bundle_dir }}/snapshot.sql"
+            dest: "{{ room_k6_remote_snapshot_sql }}"
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
+
+        - name: Execute the application-owned snapshot SQL through deployed PostgreSQL
+          ansible.builtin.shell:
+            cmd: >-
+              set -o pipefail;
+              docker compose
+              --env-file /etc/albam-mate/postgres.env
+              -f {{ (postgres_release_dir + '/compose.yml') | quote }}
+              -f {{ (postgres_release_dir + '/compose.override.yml') | quote }}
+              exec -T postgres sh -c
+              'exec psql -X --no-psqlrc -v ON_ERROR_STOP=1 -q -A -t -f - -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+              < {{ room_k6_remote_snapshot_sql | quote }}
+              > {{ room_k6_remote_snapshot_output | quote }}
+              2> {{ room_k6_remote_snapshot_stderr | quote }};
+              exit "$?"
+            executable: /bin/bash
+          register: room_k6_snapshot
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: Persist the raw ROOM snapshot exit code for the controller
+          ansible.builtin.copy:
+            content: "{{ room_k6_snapshot.rc }}\n"
+            dest: "{{ room_k6_snapshot_exit_code_file }}"
+            mode: "0600"
+          delegate_to: localhost
+          become: false
+          no_log: true
+
+        - name: Fetch the raw ROOM snapshot output before transport cleanup
+          ansible.builtin.fetch:
+            src: "{{ item.remote }}"
+            dest: "{{ room_k6_bundle_dir }}/{{ item.local }}"
+            flat: true
+          loop:
+            - { remote: "{{ room_k6_remote_snapshot_output }}", local: "{{ room_k6_snapshot_name }}" }
+          when: room_k6_snapshot.rc == 0
+          register: room_k6_snapshot_output_fetches
+          ignore_errors: true
+          no_log: true
+
+        - name: Record ROOM snapshot output fetch failures in the controller bundle
+          ansible.builtin.copy:
+            content: >-
+              {{ {
+                'schemaVersion': 1,
+                'phase': 'snapshotArtifactFetch',
+                'remoteWorkspace': room_k6_remote_dir,
+                'failedArtifacts': room_k6_snapshot_output_fetches.results | default([])
+                  | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+                  | map(attribute='item') | map(attribute='local') | list
+              } | to_nice_json }}
+            dest: "{{ room_k6_bundle_dir }}/snapshot-fetch-failure.json"
+            mode: "0600"
+          delegate_to: localhost
+          become: false
+          when: >-
+            room_k6_snapshot_output_fetches is defined and
+            (room_k6_snapshot_output_fetches.results | default([])
+            | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+            | list | length) > 0
+          no_log: true
+      always:
+        - name: Inspect available raw ROOM snapshot failure artifacts
+          ansible.builtin.stat:
+            path: "{{ item.remote }}"
+          loop: "{{ room_k6_snapshot_failure_artifacts }}"
+          when: room_k6_snapshot is defined and room_k6_snapshot.rc != 0
+          register: room_k6_snapshot_failure_artifact_stats
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: Fetch available raw ROOM snapshot failure artifacts before workspace removal
+          ansible.builtin.fetch:
+            src: "{{ item.item.remote }}"
+            dest: "{{ room_k6_bundle_dir }}/{{ item.item.local }}"
+            flat: true
+          loop: "{{ room_k6_snapshot_failure_artifact_stats.results | default([]) }}"
+          when: item.stat.exists | default(false)
+          register: room_k6_snapshot_failure_artifact_fetches
+          ignore_errors: true
+          no_log: true
+
+        - name: Remove only the remote ROOM snapshot transport workspace after raw SQL failure artifact processing or output fetch success
+          ansible.builtin.file:
+            path: "{{ room_k6_remote_dir }}"
+            state: absent
+          when: >-
+            room_k6_snapshot is not defined or
+            room_k6_snapshot.rc != 0 or
+            (room_k6_snapshot_output_fetches is defined and
+            (room_k6_snapshot_output_fetches.results | default([])
+            | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+            | list | length) == 0)
+          no_log: true
+
+    - name: Fail when raw ROOM snapshot output fetch did not complete
+      ansible.builtin.fail:
+        msg: >-
+          ROOM snapshot raw output fetch failed after the SQL result was recorded.
+          The controller bundle contains snapshot-fetch-failure.json;
+          the remote ROOM snapshot workspace was retained for recovery.
+      when: >-
+        room_k6_snapshot is defined and
+        room_k6_snapshot.rc == 0 and
+        room_k6_snapshot_output_fetches is defined and
+        (room_k6_snapshot_output_fetches.results | default([])
+        | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+        | list | length) > 0
+
+    - name: Fail when ROOM snapshot failure artifact fetch did not complete
+      ansible.builtin.fail:
+        msg: >-
+          ROOM snapshot raw artifact fetch failed after the SQL result was recorded.
+          The controller exit code, if present, remains separate; the temporary remote workspace was removed.
+      when: >-
+        room_k6_snapshot_failure_artifact_fetches is defined and
+        (room_k6_snapshot_failure_artifact_fetches.results | default([])
+        | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+        | list | length) > 0
+
+    - name: Fail after retaining ROOM snapshot failure artifacts
+      ansible.builtin.fail:
+        msg: >-
+          ROOM snapshot query failed. The controller exit code and any available raw stdout/stderr
+          artifacts were collected before the temporary remote workspace was removed.
+      when: room_k6_snapshot is defined and room_k6_snapshot.rc != 0
+
+- name: Start the read-only T3 resource collector
+  hosts: app_nodes:postgres_nodes
+  become: true
+  tags: [room-k6-t3-start]
+  vars:
+    room_k6_t3_role: "{{ deployment_role | default(albam_mate_node) }}"
+    room_k6_t3_remote_dir: "/opt/albam-mate-load/room-k6-t3/{{ room_k6_run_id }}/{{ room_k6_fixture_id }}/{{ room_k6_t3_role }}"
+    room_k6_t3_collector: "{{ room_k6_t3_remote_dir }}/collect-performance-sample.py"
+    room_k6_t3_metric_file: "{{ room_k6_t3_remote_dir }}/{{ room_k6_t3_role }}.csv"
+    room_k6_t3_diagnostic_file: "{{ room_k6_t3_remote_dir }}/{{ room_k6_t3_role }}.jsonl"
+    room_k6_t3_pid_file: "{{ room_k6_t3_remote_dir }}/collector.pid"
+  tasks:
+    - name: Require the T3 collector to be explicitly enabled
+      ansible.builtin.assert:
+        that:
+          - room_k6_t3_enabled | bool
+          - room_k6_bundle_dir is defined
+        fail_msg: "ROOM T3 resource collection requires an explicitly enabled collector."
+
+    - name: Create the remote T3 resource collector directory
+      ansible.builtin.file:
+        path: "{{ room_k6_t3_remote_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Stage the existing performance resource collector
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../files/collect-performance-sample.py"
+        dest: "{{ room_k6_t3_collector }}"
+        owner: root
+        group: root
+        mode: "0700"
+      no_log: true
+
+    - name: Start the T3 resource collector before the single k6 command
+      ansible.builtin.shell:
+        cmd: >-
+          set -euo pipefail;
+          test ! -e {{ room_k6_t3_pid_file | quote }};
+          nohup python3 {{ room_k6_t3_collector | quote }}
+          --role {{ room_k6_t3_role | quote }}
+          --interval 1
+          --output {{ room_k6_t3_metric_file | quote }}
+          --diagnostic-output {{ room_k6_t3_diagnostic_file | quote }}
+          > {{ (room_k6_t3_remote_dir + '/collector.log') | quote }} 2>&1 &
+          echo $! > {{ room_k6_t3_pid_file | quote }}
+        executable: /bin/bash
+      changed_when: true
+
+- name: Run the hydrated application-owned ROOM k6 scenario
+  hosts: load_generators
+  become: true
+  tags: [room-k6-k6]
+  vars:
+    room_k6_remote_dir: "/opt/albam-mate-load/room-k6/{{ room_k6_run_id }}/{{ room_k6_fixture_id }}"
+    room_k6_remote_summary: "{{ room_k6_remote_dir }}/k6-summary.json"
+    room_k6_remote_console: "{{ room_k6_remote_dir }}/k6-console.log"
+    room_k6_remote_manifest: "{{ room_k6_remote_dir }}/run-manifest.json"
+    room_k6_remote_manifest_writer: "{{ room_k6_remote_dir }}/write-room-k6-manifest.py"
+    room_k6_remote_execution_options: "{{ room_k6_remote_dir }}/execution-options.json"
+  tasks:
+    - name: Require an open test window and an exactly resolved ROOM k6 environment
+      ansible.builtin.assert:
+        that:
+          - load_test_access_enabled | bool
+          - room_k6_environment is mapping
+          - room_k6_bundle_dir is defined
+          - room_k6_k6_exit_code_file is defined
+          - room_k6_target_environment is defined
+        fail_msg: >-
+          ROOM k6 requires the caller-resolved room_k6_environment and an open
+          load-test access window.
+
+    - name: Transport the application-owned ROOM k6 runtime closure
+      block:
+        - name: Create the remote ROOM k6 workspace
+          ansible.builtin.file:
+            path: "{{ room_k6_remote_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Create the remote ROOM k6 library directory
+          ansible.builtin.file:
+            path: "{{ room_k6_remote_dir }}/lib"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Stage the complete application-owned ROOM k6 runtime closure
+          ansible.builtin.copy:
+            src: "{{ item.src }}"
+            dest: "{{ room_k6_remote_dir }}/{{ item.dest }}"
+            owner: root
+            group: root
+            mode: "0600"
+          loop:
+            - { src: "{{ room_k6_bundle_dir }}/scenario.js", dest: "scenario.js" }
+            - { src: "{{ room_k6_bundle_dir }}/fixture.json", dest: "fixture.json" }
+            - { src: "{{ room_k6_bundle_dir }}/execution-options.json", dest: "execution-options.json" }
+            - { src: "{{ room_k6_bundle_dir }}/lib/room-k6.js", dest: "lib/room-k6.js" }
+            - { src: "{{ room_k6_bundle_dir }}/lib/read-execution-options.mjs", dest: "lib/read-execution-options.mjs" }
+            - { src: "{{ room_k6_bundle_dir }}/lib/write-options.mjs", dest: "lib/write-options.mjs" }
+            - { src: "{{ room_k6_bundle_dir }}/lib/t3-execution-plan.mjs", dest: "lib/t3-execution-plan.mjs" }
+            - { src: "{{ room_k6_bundle_dir }}/lib/start-skew.mjs", dest: "lib/start-skew.mjs" }
+            - { src: "{{ room_k6_bundle_dir }}/lib/write-response-contract.mjs", dest: "lib/write-response-contract.mjs" }
+            - { src: "{{ playbook_dir }}/../../scripts/write-room-k6-manifest.py", dest: "write-room-k6-manifest.py" }
+          no_log: true
+
+        - name: Record the remote ROOM k6 version
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/k6
+              - version
+          register: room_k6_version
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: Record the remote ROOM k6 UTC start time
+          ansible.builtin.command:
+            argv:
+              - date
+              - -u
+              - +%Y-%m-%dT%H:%M:%SZ
+          register: room_k6_started_at
+          changed_when: false
+          no_log: true
+
+        - name: Run the application-owned ROOM k6 scenario
+          ansible.builtin.command:
+            argv:
+              - /usr/local/bin/k6
+              - run
+              - --summary-export
+              - "{{ room_k6_remote_summary }}"
+              - "{{ room_k6_remote_dir }}/scenario.js"
+            chdir: "{{ room_k6_remote_dir }}"
+          environment: >-
+            {{ room_k6_environment | combine({
+              'ALBAM_MATE_TARGET_URL': target_https_url,
+              'ALBAM_MATE_RUN_ID': room_k6_run_id,
+              'ROOM_K6_FIXTURE': room_k6_remote_dir + '/fixture.json',
+              'ROOM_K6_FIXTURE_PASSWORD': lookup('ansible.builtin.env', 'ROOM_K6_FIXTURE_PASSWORD')
+            }) }}
+          register: room_k6_run
+          changed_when: true
+          failed_when: false
+          no_log: true
+
+        - name: Record the remote ROOM k6 UTC finish time
+          ansible.builtin.command:
+            argv:
+              - date
+              - -u
+              - +%Y-%m-%dT%H:%M:%SZ
+          register: room_k6_finished_at
+          changed_when: false
+          no_log: true
+
+        - name: Save the raw ROOM k6 console output
+          ansible.builtin.copy:
+            content: "{{ room_k6_run.stdout }}{{ room_k6_run.stderr }}"
+            dest: "{{ room_k6_remote_console }}"
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
+
+        - name: Check whether ROOM k6 produced its raw summary
+          ansible.builtin.stat:
+            path: "{{ room_k6_remote_summary }}"
+          register: room_k6_summary
+          no_log: true
+
+        - name: Write the provenance manifest from the completed remote ROOM k6 result
+          ansible.builtin.command:
+            argv:
+              - python3
+              - "{{ room_k6_remote_manifest_writer }}"
+              - --fixture
+              - "{{ room_k6_remote_dir }}/fixture.json"
+              - --summary
+              - "{{ room_k6_remote_summary }}"
+              - --console
+              - "{{ room_k6_remote_console }}"
+              - --manifest
+              - "{{ room_k6_remote_manifest }}"
+              - --execution-options
+              - "{{ room_k6_remote_execution_options }}"
+              - --source-sha
+              - "{{ release_sha }}"
+              - --target-environment
+              - "{{ room_k6_target_environment }}"
+              - --k6-version
+              - "{{ room_k6_version.stdout | trim }}"
+              - --started-at
+              - "{{ room_k6_started_at.stdout | trim }}"
+              - --finished-at
+              - "{{ room_k6_finished_at.stdout | trim }}"
+              - --exit-code
+              - "{{ room_k6_run.rc }}"
+          register: room_k6_manifest_write
+          changed_when: true
+          failed_when: false
+          no_log: true
+
+        - name: Check whether the remote ROOM k6 manifest was written
+          ansible.builtin.stat:
+            path: "{{ room_k6_remote_manifest }}"
+          register: room_k6_manifest
+          no_log: true
+
+        - name: Persist the raw ROOM k6 exit code for the controller
+          ansible.builtin.copy:
+            content: "{{ room_k6_run.rc }}\n"
+            dest: "{{ room_k6_k6_exit_code_file }}"
+            mode: "0600"
+          delegate_to: localhost
+          become: false
+          no_log: true
+
+        - name: Fetch the raw ROOM k6 results before reporting threshold failure
+          ansible.builtin.fetch:
+            src: "{{ room_k6_remote_dir }}/{{ item }}"
+            dest: "{{ room_k6_bundle_dir }}/{{ item }}"
+            flat: true
+          loop:
+            - k6-summary.json
+            - k6-console.log
+            - run-manifest.json
+          when: >-
+            (item != 'k6-summary.json' or room_k6_summary.stat.exists) and
+            (item != 'run-manifest.json' or room_k6_manifest.stat.exists)
+          register: room_k6_artifact_fetches
+          ignore_errors: true
+          no_log: true
+
+        - name: Record ROOM k6 artifact fetch failures in the controller bundle
+          ansible.builtin.copy:
+            content: >-
+              {{ {
+                'schemaVersion': 1,
+                'phase': 'k6ArtifactFetch',
+                'remoteWorkspace': room_k6_remote_dir,
+                'failedArtifacts': room_k6_artifact_fetches.results | default([])
+                  | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+                  | map(attribute='item') | list
+              } | to_nice_json }}
+            dest: "{{ room_k6_bundle_dir }}/k6-fetch-failure.json"
+            mode: "0600"
+          delegate_to: localhost
+          become: false
+          when: >-
+            room_k6_artifact_fetches is defined and
+            (room_k6_artifact_fetches.results | default([])
+            | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+            | list | length) > 0
+          no_log: true
+      always:
+        - name: Remove the remote ROOM k6 transport workspace after every required artifact fetch succeeds
+          ansible.builtin.file:
+            path: "{{ room_k6_remote_dir }}"
+            state: absent
+          when: >-
+            room_k6_artifact_fetches is defined and
+            room_k6_manifest_write is defined and room_k6_manifest_write.rc == 0 and
+            room_k6_manifest.stat.exists and
+            (room_k6_artifact_fetches.results | default([])
+            | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+            | list | length) == 0
+          no_log: true
+
+    - name: Fail when raw ROOM k6 artifact fetch did not complete
+      ansible.builtin.fail:
+        msg: >-
+          ROOM k6 raw artifact fetch failed. The controller bundle contains k6-fetch-failure.json;
+          the remote ROOM k6 workspace was retained for recovery.
+      when: >-
+        room_k6_artifact_fetches is defined and
+        (room_k6_artifact_fetches.results | default([])
+        | selectattr('failed', 'defined') | selectattr('failed', 'equalto', true)
+        | list | length) > 0
+
+    - name: Fail when the remote ROOM k6 provenance manifest was not recorded
+      ansible.builtin.fail:
+        msg: >-
+          ROOM k6 did not produce run-manifest.json from the remote execution result.
+          The remote workspace was retained when the manifest writer or fetch failed.
+      when: >-
+        room_k6_manifest_write is not defined or
+        room_k6_manifest_write.rc != 0 or
+        not room_k6_manifest.stat.exists
+
+    - name: Report raw ROOM k6 threshold failure after results are fetched
+      ansible.builtin.debug:
+        msg: "ROOM k6 exited with {{ room_k6_run.rc }}. Raw results and the controller exit code were retained."
+      when: room_k6_run is defined and room_k6_run.rc != 0
+
+- name: Stop and fetch the T3 resource collector
+  hosts: app_nodes:postgres_nodes
+  become: true
+  tags: [room-k6-t3-stop]
+  vars:
+    room_k6_t3_role: "{{ deployment_role | default(albam_mate_node) }}"
+    room_k6_t3_remote_dir: "/opt/albam-mate-load/room-k6-t3/{{ room_k6_run_id }}/{{ room_k6_fixture_id }}/{{ room_k6_t3_role }}"
+    room_k6_t3_metric_file: "{{ room_k6_t3_remote_dir }}/{{ room_k6_t3_role }}.csv"
+    room_k6_t3_pid_file: "{{ room_k6_t3_remote_dir }}/collector.pid"
+  tasks:
+    - name: Require the T3 run window and controller bundle
+      ansible.builtin.assert:
+        that:
+          - room_k6_t3_enabled | bool
+          - room_k6_t3_started_at is defined
+          - room_k6_t3_finished_at is defined
+          - room_k6_bundle_dir is defined
+        fail_msg: "ROOM T3 stop requires the completed remote k6 UTC window and bundle."
+
+    - name: Stop the T3 resource collector and wait for its final flush
+      ansible.builtin.shell:
+        cmd: >-
+          set -euo pipefail;
+          test -f {{ room_k6_t3_pid_file | quote }};
+          pid="$(cat {{ room_k6_t3_pid_file | quote }})";
+          kill "$pid" 2>/dev/null || true;
+          for attempt in $(seq 1 20); do
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi;
+            sleep 1;
+          done;
+          kill -KILL "$pid" 2>/dev/null || true
+        executable: /bin/bash
+      register: room_k6_t3_collector_stop
+      changed_when: true
+      failed_when: false
+
+    - name: Fetch the T3 metric CSV for the same run window
+      ansible.builtin.fetch:
+        src: "{{ room_k6_t3_metric_file }}"
+        dest: "{{ room_k6_bundle_dir }}/t3-metrics-{{ room_k6_t3_role }}.csv"
+        flat: true
+      register: room_k6_t3_metric_fetch
+      ignore_errors: true
+      no_log: true
+
+    - name: Remove the remote T3 collector workspace after raw metric fetch
+      ansible.builtin.file:
+        path: "{{ room_k6_t3_remote_dir }}"
+        state: absent
+      when: >-
+        room_k6_t3_collector_stop.rc == 0 and
+        room_k6_t3_metric_fetch is defined and
+        not room_k6_t3_metric_fetch.failed | default(false)
+      no_log: true
+
+    - name: Fail when T3 metric collection or fetch did not complete
+      ansible.builtin.fail:
+        msg: >-
+          ROOM T3 resource metric collection failed. The raw collector output was not
+          promoted to a PASS signal artifact.
+      when: >-
+        room_k6_t3_collector_stop.rc != 0 or
+        room_k6_t3_metric_fetch is not defined or
+        room_k6_t3_metric_fetch.failed | default(false)
+
+- name: Fetch App structured logs for the exact T3 k6 window
+  hosts: app_nodes
+  become: true
+  tags: [room-k6-t3-stop]
+  vars:
+    app_release_dir: "/opt/albam-mate/releases/{{ release_sha }}/{{ deployment_role }}"
+    room_k6_t3_remote_log: "/opt/albam-mate-load/room-k6-t3/{{ room_k6_run_id }}/{{ room_k6_fixture_id }}/{{ deployment_role }}.log"
+  tasks:
+    - name: Require the exact remote k6 UTC window for App logs
+      ansible.builtin.assert:
+        that:
+          - room_k6_t3_enabled | bool
+          - room_k6_t3_started_at is defined
+          - room_k6_t3_finished_at is defined
+          - room_k6_bundle_dir is defined
+          - deployment_role in ['app1', 'app2']
+
+    - name: Collect App structured logs inside the remote k6 window
+      ansible.builtin.shell:
+        cmd: >-
+          set -o pipefail;
+          mkdir -p {{ (room_k6_t3_remote_log | dirname) | quote }};
+          docker compose
+          --env-file /etc/albam-mate/{{ deployment_role }}.env
+          -f {{ (app_release_dir + '/compose.yml') | quote }}
+          -f {{ (app_release_dir + '/compose.override.yml') | quote }}
+          logs --no-color --timestamps --since {{ room_k6_t3_started_at | quote }}
+          --until {{ room_k6_t3_finished_at | quote }} spring
+          > {{ room_k6_t3_remote_log | quote }} 2>&1
+        executable: /bin/bash
+      register: room_k6_t3_app_log_collection
+      changed_when: false
+      failed_when: false
+
+    - name: Fetch the App structured log for the exact T3 k6 window
+      ansible.builtin.fetch:
+        src: "{{ room_k6_t3_remote_log }}"
+        dest: "{{ room_k6_bundle_dir }}/t3-app-log-{{ deployment_role }}.log"
+        flat: true
+      register: room_k6_t3_app_log_fetch
+      ignore_errors: true
+      no_log: true
+
+    - name: Remove the remote App log after raw fetch
+      ansible.builtin.file:
+        path: "{{ room_k6_t3_remote_log }}"
+        state: absent
+      when: >-
+        room_k6_t3_app_log_collection.rc == 0 and
+        room_k6_t3_app_log_fetch is defined and
+        not room_k6_t3_app_log_fetch.failed | default(false)
+      no_log: true
+
+    - name: Fail when App structured log collection or fetch did not complete
+      ansible.builtin.fail:
+        msg: >-
+          ROOM T3 App structured log collection failed. The raw log was not
+          promoted to a PASS signal artifact.
+      when: >-
+        room_k6_t3_app_log_collection.rc != 0 or
+        room_k6_t3_app_log_fetch is not defined or
+        room_k6_t3_app_log_fetch.failed | default(false)

@@ -1,0 +1,8 @@
+---
+- name: Verify the boot-time data volume mount
+  ansible.builtin.command:
+    argv:
+      - findmnt
+      - --mountpoint
+      - "{{ data_mount_path }}"
+  changed_when: false

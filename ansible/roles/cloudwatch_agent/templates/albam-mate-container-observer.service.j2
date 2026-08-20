@@ -1,0 +1,27 @@
+[Unit]
+Description=Publish bounded Albam Mate container state metrics
+Requires=docker.service amazon-cloudwatch-agent.service
+After=docker.service amazon-cloudwatch-agent.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/local/bin/albam-mate-container-observer \
+  --project {{ deployment_role }} \
+  --role {{ deployment_role }} \
+  --expected-services {{ 'spring,web' if deployment_role == 'app1' else 'spring' }} \
+  --environment {{ albam_mate_environment }} \
+  --stack-id {{ albam_mate_stack_id }} \
+  --instance-id {{ inventory_hostname }} \
+  --release-env /etc/albam-mate/{{ deployment_role }}.nonsecret.env
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/albam-mate
+
+[Install]
+WantedBy=multi-user.target

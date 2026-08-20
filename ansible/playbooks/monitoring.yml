@@ -1,0 +1,6 @@
+---
+- name: Configure run-scoped host metrics
+  hosts: all
+  become: true
+  roles:
+    - role: cloudwatch_agent

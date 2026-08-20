@@ -1,0 +1,26 @@
+---
+- name: Wait for Systems Manager connections
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Wait until the node accepts an SSM session
+      ansible.builtin.wait_for_connection:
+        timeout: 300
+
+- name: Configure common host packages
+  hosts: app_nodes:postgres_nodes:redis_nodes
+  become: true
+  roles:
+    - role: common
+
+- name: Configure the managed load generator
+  hosts: load_generators
+  become: true
+  roles:
+    - role: load_generator
+
+- name: Check boot-time data volume mounts
+  hosts: postgres_nodes:redis_nodes
+  become: true
+  roles:
+    - role: data_mount

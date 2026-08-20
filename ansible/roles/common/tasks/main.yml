@@ -1,0 +1,57 @@
+---
+- name: Install Docker
+  ansible.builtin.dnf:
+    name: docker
+    state: present
+    update_cache: true
+
+- name: Install traffic control for bounded OPS-02 fault injection
+  ansible.builtin.dnf:
+    name: iproute-tc
+    state: present
+
+- name: Check the Docker Compose architecture
+  ansible.builtin.assert:
+    that:
+      - ansible_facts["architecture"] in docker_compose_architecture_map
+    fail_msg: "Docker Compose does not support the {{ ansible_facts['architecture'] }} architecture in this role."
+
+- name: Create the Docker CLI plugin directory
+  ansible.builtin.file:
+    path: /usr/local/lib/docker/cli-plugins
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the Docker Compose plugin
+  ansible.builtin.get_url:
+    url: "https://github.com/docker/compose/releases/download/v{{ docker_compose_version }}/docker-compose-linux-{{ docker_compose_architecture_map[ansible_facts['architecture']] }}"
+    dest: "{{ '/tmp/albam-mate-docker-compose-check' if ansible_check_mode else '/usr/local/lib/docker/cli-plugins/docker-compose' }}"
+    owner: root
+    group: root
+    mode: "0755"
+    checksum: "sha256:https://github.com/docker/compose/releases/download/v{{ docker_compose_version }}/docker-compose-linux-{{ docker_compose_architecture_map[ansible_facts['architecture']] }}.sha256"
+
+- name: Start and enable Docker
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+  when: not ansible_check_mode
+
+- name: Create the Albam Mate configuration directory
+  ansible.builtin.file:
+    path: /etc/albam-mate
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Create the Albam Mate deployment directory
+  ansible.builtin.file:
+    path: /opt/albam-mate
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"

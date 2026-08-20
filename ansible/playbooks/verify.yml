@@ -1,0 +1,51 @@
+---
+- name: Verify common host readiness
+  hosts: app_nodes:postgres_nodes:redis_nodes
+  become: true
+  tasks:
+    - name: Read the node identity file
+      ansible.builtin.slurp:
+        src: /etc/albam-mate/node.env
+      register: node_identity
+
+    - name: Check the Docker daemon
+      ansible.builtin.command:
+        argv:
+          - docker
+          - info
+      changed_when: false
+
+    - name: Check the Docker Compose plugin
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - version
+      changed_when: false
+
+    - name: Show the verified node identity
+      ansible.builtin.debug:
+        msg: "{{ node_identity.content | b64decode | trim }}"
+
+- name: Verify the managed load generator
+  hosts: load_generators
+  become: true
+  tasks:
+    - name: Check the k6 version
+      ansible.builtin.command:
+        argv:
+          - k6
+          - version
+      changed_when: false
+
+- name: Verify data volume mounts
+  hosts: postgres_nodes:redis_nodes
+  become: true
+  tasks:
+    - name: Check the expected data mount
+      ansible.builtin.command:
+        argv:
+          - findmnt
+          - --mountpoint
+          - "{{ data_mount_path }}"
+      changed_when: false

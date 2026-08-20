@@ -1,0 +1,302 @@
+---
+- name: Apply or clear one controlled OPS-02 network delay
+  hosts: app_nodes:postgres_nodes
+  become: true
+  gather_facts: false
+  vars:
+    ops02_node_role: "{{ deployment_role | default(albam_mate_node) }}"
+    ops02_unit_run_id: "{{ ops02_run_id | replace('.', '-') | replace('_', '-') }}"
+  tasks:
+    - name: Validate the bounded injection contract
+      ansible.builtin.assert:
+        that:
+          - ops02_action in ['apply', 'clear']
+          - ops02_target_role in ['app2', 'postgres']
+          - ops02_run_id is match('^[a-z0-9][a-z0-9._-]{0,47}$')
+          - ops02_delay_ms | int >= 100
+          - ops02_delay_ms | int <= 5000
+        fail_msg: OPS-02 injection requires apply|clear, app2|postgres, and 100..5000ms.
+      run_once: true
+
+    - name: Read the controlled injection owner marker before cleanup
+      ansible.builtin.slurp:
+        src: "/run/albam-mate/ops02-netem-{{ ops02_target_role }}.owner"
+      register: ops02_owner_marker
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'clear'
+
+    - name: Refuse to clear another run's network state
+      ansible.builtin.assert:
+        that:
+          - ((ops02_owner_marker.content | b64decode | from_json).runId) == ops02_run_id
+          - ((ops02_owner_marker.content | b64decode | from_json).networkDevice) is match('^[A-Za-z0-9_.:-]{1,15}$')
+          - ((ops02_owner_marker.content | b64decode | from_json).networkDevice) != 'lo'
+          - ((ops02_owner_marker.content | b64decode | from_json).delayMs) == (ops02_delay_ms | int)
+          - ((ops02_owner_marker.content | b64decode | from_json).applied) in [true, false]
+          - >-
+            ((ops02_owner_marker.content | b64decode | from_json).targetKind) ==
+            ('container' if ops02_target_role == 'postgres' else 'host')
+          - >-
+            (
+              ops02_target_role == 'postgres' and
+              ((ops02_owner_marker.content | b64decode | from_json).containerId) is match('^[0-9a-f]{64}$')
+            ) or (
+              ops02_target_role == 'app2' and
+              ((ops02_owner_marker.content | b64decode | from_json).containerId) == ''
+            )
+        fail_msg: The target qdisc is not owned by this OPS-02 Run ID or has an invalid network device.
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'clear'
+
+    - name: Resolve the primary network device before injection
+      ansible.builtin.command:
+        argv:
+          - /bin/sh
+          - -c
+          - >-
+            ip -o -4 route show to default |
+            awk 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "dev") { print $(i + 1); exit } }'
+      register: ops02_route_device
+      changed_when: false
+      failed_when:
+        - ops02_route_device.rc != 0 or
+          ops02_route_device.stdout is not match('^[A-Za-z0-9_.:-]{1,15}$') or
+          ops02_route_device.stdout == 'lo'
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'apply'
+        - ops02_target_role == 'app2'
+
+    - name: Resolve the deployed PostgreSQL container before injection
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - --env-file
+          - /etc/albam-mate/postgres.env
+          - -f
+          - "/opt/albam-mate/releases/{{ release_sha }}/postgres/compose.yml"
+          - -f
+          - "/opt/albam-mate/releases/{{ release_sha }}/postgres/compose.override.yml"
+          - ps
+          - -q
+          - postgres
+      register: ops02_postgres_container
+      changed_when: false
+      failed_when:
+        - ops02_postgres_container.rc != 0 or
+          ops02_postgres_container.stdout is not match('^[0-9a-f]{64}$')
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'apply'
+        - ops02_target_role == 'postgres'
+
+    - name: Select the owner-scoped network device
+      ansible.builtin.set_fact:
+        ops02_network_device: >-
+          {{ ('eth0' if ops02_target_role == 'postgres' else ops02_route_device.stdout)
+             if ops02_action == 'apply'
+             else (ops02_owner_marker.content | b64decode | from_json).networkDevice }}
+        ops02_target_kind: "{{ 'container' if ops02_target_role == 'postgres' else 'host' }}"
+        ops02_container_id: >-
+          {{ (ops02_postgres_container.stdout if ops02_action == 'apply'
+              else (ops02_owner_marker.content | b64decode | from_json).containerId)
+             if ops02_target_role == 'postgres' else '' }}
+      when: ops02_node_role == ops02_target_role
+
+    - name: Inspect the owned PostgreSQL container network namespace
+      ansible.builtin.command:
+        argv:
+          - docker
+          - inspect
+          - "{{ ops02_container_id }}"
+      register: ops02_postgres_inspect
+      changed_when: false
+      failed_when:
+        - ops02_postgres_inspect.rc != 0 or
+          ((ops02_postgres_inspect.stdout | from_json)[0].State.Pid | int) <= 1
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_target_role == 'postgres'
+
+    - name: Select the owned PostgreSQL container network namespace PID
+      ansible.builtin.set_fact:
+        ops02_container_pid: "{{ (ops02_postgres_inspect.stdout | from_json)[0].State.Pid | string }}"
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_target_role == 'postgres'
+
+    - name: Check the target host traffic control state
+      ansible.builtin.command:
+        argv: >-
+          {{
+            (['nsenter', '--target', ops02_container_pid, '--net', 'tc']
+             if ops02_target_kind == 'container' else ['tc'])
+            + ['qdisc', 'show', 'dev', ops02_network_device]
+          }}
+      register: ops02_qdisc_before
+      changed_when: false
+      when: ops02_node_role == ops02_target_role
+
+    - name: Refuse to replace an existing custom traffic policy
+      ansible.builtin.assert:
+        that:
+          - "'netem' not in ops02_qdisc_before.stdout"
+          - >-
+            ops02_qdisc_before.stdout_lines
+            | reject('match', '^qdisc (mq|noqueue) 0: root')
+            | reject('match', '^qdisc fq_codel 0: parent :[0-9]+ limit 10240p flows 1024 quantum 9015 target 5ms interval 100ms memory_limit 32Mb ecn drop_batch 64\s*$')
+            | list | length == 0
+        fail_msg: A custom qdisc already exists; OPS-02 will not replace traffic policy owned by another workflow.
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'apply'
+
+    - name: Ensure the controlled injection marker directory exists
+      ansible.builtin.file:
+        path: /run/albam-mate
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'apply'
+
+    - name: Create the controlled injection owner marker
+      ansible.builtin.copy:
+        content: >-
+          {{ {'runId': ops02_run_id, 'targetKind': ops02_target_kind, 'containerId': ops02_container_id, 'networkDevice': ops02_network_device, 'delayMs': (ops02_delay_ms | int), 'applied': false, 'qdiscBefore': (ops02_qdisc_before.stdout_lines | sort)} | to_json }}
+        dest: "/run/albam-mate/ops02-netem-{{ ops02_target_role }}.owner"
+        owner: root
+        group: root
+        mode: "0600"
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'apply'
+
+    - name: Install the host-side TTL cleanup fallback
+      ansible.builtin.copy:
+        src: ops02-netem-cleanup.py
+        dest: "/run/albam-mate/ops02-netem-{{ ops02_run_id }}-{{ ops02_target_role }}-cleanup.sh"
+        owner: root
+        group: root
+        mode: "0700"
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'apply'
+
+    - name: Schedule the host-side TTL cleanup fallback
+      ansible.builtin.command:
+        argv:
+          - systemd-run
+          - "--unit=albam-mate-ops02-{{ ops02_unit_run_id }}-{{ ops02_target_role }}-cleanup"
+          - --on-active=20m
+          - "--timer-property=AccuracySec=1s"
+          - "/run/albam-mate/ops02-netem-{{ ops02_run_id }}-{{ ops02_target_role }}-cleanup.sh"
+          - "/run/albam-mate/ops02-netem-{{ ops02_target_role }}.owner"
+          - "{{ ops02_run_id }}"
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'apply'
+      changed_when: true
+
+    - name: Require an active TTL fallback immediately before injection
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - "albam-mate-ops02-{{ ops02_unit_run_id }}-{{ ops02_target_role }}-cleanup.timer"
+      changed_when: false
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'apply'
+
+    - name: Apply the bounded network delay
+      ansible.builtin.command:
+        argv: >-
+          {{
+            (['nsenter', '--target', ops02_container_pid, '--net', 'tc']
+             if ops02_target_kind == 'container' else ['tc'])
+            + ['qdisc', 'replace', 'dev', ops02_network_device, 'root', 'netem',
+               'delay', (ops02_delay_ms | int | string) + 'ms']
+          }}
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'apply'
+      changed_when: true
+
+    - name: Clear only the owner-verified network delay
+      ansible.builtin.command:
+        argv:
+          - "/run/albam-mate/ops02-netem-{{ ops02_run_id }}-{{ ops02_target_role }}-cleanup.sh"
+          - "/run/albam-mate/ops02-netem-{{ ops02_target_role }}.owner"
+          - "{{ ops02_run_id }}"
+      changed_when: true
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'clear'
+
+    - name: Verify the target host traffic control state
+      ansible.builtin.command:
+        argv: >-
+          {{
+            (['nsenter', '--target', ops02_container_pid, '--net', 'tc']
+             if ops02_target_kind == 'container' else ['tc'])
+            + ['qdisc', 'show', 'dev', ops02_network_device]
+          }}
+      register: ops02_qdisc_after
+      changed_when: false
+      when: ops02_node_role == ops02_target_role
+
+    - name: Require the requested injection state
+      ansible.builtin.assert:
+        that:
+          - >-
+            (ops02_action == 'apply' and 'netem' in ops02_qdisc_after.stdout) or
+            (ops02_action == 'clear' and 'netem' not in ops02_qdisc_after.stdout)
+          - >-
+            ops02_action == 'apply' or
+            (ops02_qdisc_after.stdout_lines | sort) ==
+            ((ops02_owner_marker.content | b64decode | from_json).qdiscBefore)
+        fail_msg: The target host qdisc does not match the requested OPS-02 injection state.
+      when: ops02_node_role == ops02_target_role
+
+    - name: Mark the owner record after the bounded delay is verified
+      ansible.builtin.copy:
+        content: >-
+          {{ {'runId': ops02_run_id, 'targetKind': ops02_target_kind, 'containerId': ops02_container_id, 'networkDevice': ops02_network_device, 'delayMs': (ops02_delay_ms | int), 'applied': true, 'qdiscBefore': (ops02_qdisc_before.stdout_lines | sort), 'qdiscApplied': (ops02_qdisc_after.stdout_lines | sort)} | to_json }}
+        dest: "/run/albam-mate/ops02-netem-{{ ops02_target_role }}.owner"
+        owner: root
+        group: root
+        mode: "0600"
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'apply'
+
+    - name: Remove the controlled injection owner marker after verified cleanup
+      ansible.builtin.file:
+        path: "/run/albam-mate/ops02-netem-{{ ops02_target_role }}.owner"
+        state: absent
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'clear'
+
+    - name: Stop the host-side TTL cleanup fallback after verified cleanup
+      ansible.builtin.systemd_service:
+        name: "albam-mate-ops02-{{ ops02_unit_run_id }}-{{ ops02_target_role }}-cleanup.timer"
+        state: stopped
+      failed_when: false
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'clear'
+
+    - name: Remove the host-side TTL cleanup script after verified cleanup
+      ansible.builtin.file:
+        path: "/run/albam-mate/ops02-netem-{{ ops02_run_id }}-{{ ops02_target_role }}-cleanup.sh"
+        state: absent
+      when:
+        - ops02_node_role == ops02_target_role
+        - ops02_action == 'clear'

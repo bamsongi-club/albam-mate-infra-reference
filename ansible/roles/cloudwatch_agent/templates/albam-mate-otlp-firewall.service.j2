@@ -1,0 +1,14 @@
+[Unit]
+Description=Restrict Albam Mate OTLP to same-host Docker sources
+Requires=docker.service
+After=docker.service network-online.target
+Before=amazon-cloudwatch-agent.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/albam-mate-otlp-firewall start {{ albam_mate_docker_bridge_interface }} {{ albam_mate_observability_network_subnet }}
+ExecStop=/usr/local/sbin/albam-mate-otlp-firewall stop {{ albam_mate_docker_bridge_interface }} {{ albam_mate_observability_network_subnet }}
+
+[Install]
+WantedBy=multi-user.target

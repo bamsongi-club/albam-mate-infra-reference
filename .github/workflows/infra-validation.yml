@@ -1,0 +1,81 @@
+name: Infra validation
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infra-validation-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scripts:
+    name: Shell and Python
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.13"
+
+      - name: Check shell syntax
+        shell: bash
+        run: |
+          bash -n run.sh
+          bash -n run-auth-notification.sh
+
+      - name: Run Python tests
+        shell: bash
+        run: |
+          shopt -s nullglob
+          tests=(scripts/test-*.py)
+          if (( ${#tests[@]} == 0 )); then
+            echo "No Python tests found under scripts/." >&2
+            exit 1
+          fi
+          for test_file in "${tests[@]}"; do
+            python3 "$test_file"
+          done
+
+  terraform:
+    name: Terraform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TF_IN_AUTOMATION: "true"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.15.8
+          terraform_wrapper: false
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive
+
+      - name: Validate bootstrap
+        shell: bash
+        run: |
+          terraform -chdir=bootstrap/aws init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=bootstrap/aws validate
+
+      - name: Validate P1 stack
+        shell: bash
+        run: |
+          terraform -chdir=stacks/aws/p1 init -backend=false -input=false -lockfile=readonly
+          terraform -chdir=stacks/aws/p1 validate
+
+      - name: Run Terraform tests
+        run: terraform -chdir=stacks/aws/p1 test

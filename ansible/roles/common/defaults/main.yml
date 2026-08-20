@@ -1,0 +1,5 @@
+---
+docker_compose_version: "5.4.0"
+docker_compose_architecture_map:
+  aarch64: aarch64
+  x86_64: x86_64

@@ -1,0 +1,370 @@
+---
+- name: Install the CloudWatch agent
+  ansible.builtin.dnf:
+    name: amazon-cloudwatch-agent
+    state: present
+
+- name: Define the role-scoped observability bridge
+  ansible.builtin.set_fact:
+    albam_mate_observability_network_name: "albam-mate-{{ deployment_role }}-observability"
+    albam_mate_observability_network_subnet: "{{ '172.30.1.0/24' if deployment_role == 'app1' else '172.30.2.0/24' }}"
+    albam_mate_observability_network_gateway: "{{ '172.30.1.1' if deployment_role == 'app1' else '172.30.2.1' }}"
+  when: albam_mate_node in ['app-a', 'app-b']
+
+- name: Inspect the role-scoped observability bridge
+  ansible.builtin.command:
+    argv:
+      - docker
+      - network
+      - inspect
+      - "{{ albam_mate_observability_network_name }}"
+  register: cloudwatch_observability_network_before
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - not ansible_check_mode
+  check_mode: false
+  changed_when: false
+  failed_when: false
+
+- name: Define render-only bridge values during check mode
+  ansible.builtin.set_fact:
+    albam_mate_docker_host_gateway: "{{ albam_mate_observability_network_gateway }}"
+    albam_mate_docker_bridge_interface: br-000000000000
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - ansible_check_mode
+
+- name: Create the role-scoped observability bridge
+  ansible.builtin.command:
+    argv:
+      - docker
+      - network
+      - create
+      - --driver
+      - bridge
+      - --subnet
+      - "{{ albam_mate_observability_network_subnet }}"
+      - --gateway
+      - "{{ albam_mate_observability_network_gateway }}"
+      - --label
+      - "com.docker.compose.project={{ deployment_role }}"
+      - --label
+      - com.docker.compose.network=application
+      - "{{ albam_mate_observability_network_name }}"
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - not ansible_check_mode
+    - cloudwatch_observability_network_before.rc != 0
+  changed_when: true
+
+- name: Read the role-scoped observability bridge contract
+  ansible.builtin.command:
+    argv:
+      - docker
+      - network
+      - inspect
+      - "{{ albam_mate_observability_network_name }}"
+  register: cloudwatch_observability_network
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - not ansible_check_mode
+  check_mode: false
+  changed_when: false
+
+- name: Pin the OTLP receiver to the non-routable Docker gateway
+  ansible.builtin.set_fact:
+    albam_mate_docker_host_gateway: "{{ (cloudwatch_observability_network.stdout | from_json)[0].IPAM.Config[0].Gateway }}"
+    albam_mate_docker_bridge_interface: "br-{{ (cloudwatch_observability_network.stdout | from_json)[0].Id[0:12] }}"
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - not ansible_check_mode
+
+- name: Require the role-scoped bridge interface on the host
+  ansible.builtin.command:
+    argv:
+      - ip
+      - link
+      - show
+      - "{{ albam_mate_docker_bridge_interface }}"
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - not ansible_check_mode
+  check_mode: false
+  changed_when: false
+
+- name: Require the role-scoped bridge contract
+  ansible.builtin.assert:
+    that:
+      - (cloudwatch_observability_network.stdout | from_json)[0].Name == albam_mate_observability_network_name
+      - (cloudwatch_observability_network.stdout | from_json)[0].Driver == 'bridge'
+      - (cloudwatch_observability_network.stdout | from_json)[0].IPAM.Config[0].Subnet == albam_mate_observability_network_subnet
+      - albam_mate_docker_host_gateway == albam_mate_observability_network_gateway
+      - (cloudwatch_observability_network.stdout | from_json)[0].Labels['com.docker.compose.project'] == deployment_role
+      - (cloudwatch_observability_network.stdout | from_json)[0].Labels['com.docker.compose.network'] == 'application'
+      - albam_mate_docker_bridge_interface is match('^br-[0-9a-f]{12}$')
+    fail_msg: "The role-scoped Docker bridge does not match the approved OTLP boundary."
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - not ansible_check_mode
+
+- name: Install the OTLP host firewall helper
+  ansible.builtin.copy:
+    src: otlp-firewall.sh
+    dest: /usr/local/sbin/albam-mate-otlp-firewall
+    owner: root
+    group: root
+    mode: "0750"
+  when: albam_mate_node in ['app-a', 'app-b']
+  register: otlp_firewall_helper
+
+- name: Install the OTLP host firewall service
+  ansible.builtin.template:
+    src: albam-mate-otlp-firewall.service.j2
+    dest: /etc/systemd/system/albam-mate-otlp-firewall.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: albam_mate_node in ['app-a', 'app-b']
+  register: otlp_firewall_service
+
+- name: Reload systemd for the OTLP host firewall
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - otlp_firewall_service.changed
+
+- name: Enforce the same-host OTLP source boundary
+  ansible.builtin.systemd_service:
+    name: albam-mate-otlp-firewall.service
+    enabled: true
+    state: restarted
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - not ansible_check_mode
+    - otlp_firewall_helper.changed or otlp_firewall_service.changed
+
+- name: Keep the same-host OTLP source boundary active
+  ansible.builtin.systemd_service:
+    name: albam-mate-otlp-firewall.service
+    enabled: true
+    state: started
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - not ansible_check_mode
+    - not (otlp_firewall_helper.changed or otlp_firewall_service.changed)
+
+- name: Create the application observability log directory
+  ansible.builtin.file:
+    path: /var/log/albam-mate
+    state: directory
+    owner: "10001"
+    group: "10001"
+    mode: "0750"
+  when: albam_mate_node in ['app-a', 'app-b']
+
+- name: Create the container observer state directory
+  ansible.builtin.file:
+    path: /var/lib/albam-mate
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  when: albam_mate_node in ['app-a', 'app-b']
+
+- name: Install the bounded container observer
+  ansible.builtin.copy:
+    src: container-observer.py
+    dest: /usr/local/bin/albam-mate-container-observer
+    owner: root
+    group: root
+    mode: "0750"
+  when: albam_mate_node in ['app-a', 'app-b']
+  register: container_observer_script
+
+- name: Install the bounded OPS-02 saturation observer
+  ansible.builtin.copy:
+    src: ops02-observer.py
+    dest: /usr/local/bin/albam-mate-ops02-observer
+    owner: root
+    group: root
+    mode: "0750"
+  when: albam_mate_node in ['app-a', 'app-b', 'postgres', 'redis']
+  register: ops02_observer_script
+
+- name: Install the OPS-02 saturation observer service
+  ansible.builtin.template:
+    src: albam-mate-ops02-observer.service.j2
+    dest: /etc/systemd/system/albam-mate-ops02-observer.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: albam_mate_node in ['app-a', 'app-b', 'postgres', 'redis']
+  register: ops02_observer_service
+
+- name: Install the Nginx timing sanitizer
+  ansible.builtin.copy:
+    src: nginx-timing-observer.py
+    dest: /usr/local/bin/albam-mate-nginx-timing-observer
+    owner: root
+    group: root
+    mode: "0750"
+  when: albam_mate_node == 'app-a'
+  register: nginx_timing_observer_script
+
+- name: Install the Nginx timing sanitizer service
+  ansible.builtin.template:
+    src: albam-mate-nginx-timing-observer.service.j2
+    dest: /etc/systemd/system/albam-mate-nginx-timing-observer.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: albam_mate_node == 'app-a'
+  register: nginx_timing_observer_service
+
+- name: Install the OPS-03 application event sanitizer
+  ansible.builtin.copy:
+    src: ops03-log-observer.py
+    dest: /usr/local/bin/albam-mate-ops03-log-observer
+    owner: root
+    group: root
+    mode: "0750"
+  when: albam_mate_node in ['app-a', 'app-b']
+  register: ops03_log_observer_script
+
+- name: Install the OPS-03 application event sanitizer service
+  ansible.builtin.template:
+    src: albam-mate-ops03-log-observer.service.j2
+    dest: /etc/systemd/system/albam-mate-ops03-log-observer.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: albam_mate_node in ['app-a', 'app-b']
+  register: ops03_log_observer_service
+
+- name: Install the container observer service
+  ansible.builtin.template:
+    src: albam-mate-container-observer.service.j2
+    dest: /etc/systemd/system/albam-mate-container-observer.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: albam_mate_node in ['app-a', 'app-b']
+  register: container_observer_service
+
+- name: Reload systemd for application observers
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - container_observer_service.changed or ops03_log_observer_service.changed
+
+- name: Reload systemd for the OPS-02 observers
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when:
+    - albam_mate_node in ['app-a', 'app-b', 'postgres', 'redis']
+    - ops02_observer_service.changed or (nginx_timing_observer_service.changed | default(false))
+
+- name: Write the performance metrics configuration
+  ansible.builtin.template:
+    src: amazon-cloudwatch-agent.json.j2
+    dest: "{{ '/tmp/albam-mate-performance-cloudwatch-agent.json' if ansible_check_mode else '/opt/aws/amazon-cloudwatch-agent/etc/albam-mate-performance.json' }}"
+    owner: root
+    group: root
+    mode: "0644"
+  register: cloudwatch_agent_config
+
+- name: Start the CloudWatch agent with the performance configuration
+  ansible.builtin.command:
+    argv:
+      - /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl
+      - -a
+      - fetch-config
+      - -m
+      - ec2
+      - -s
+      - -c
+      - file:/opt/aws/amazon-cloudwatch-agent/etc/albam-mate-performance.json
+  when: not ansible_check_mode
+  changed_when: cloudwatch_agent_config.changed
+
+- name: Restart the container observer after contract changes
+  ansible.builtin.systemd_service:
+    name: albam-mate-container-observer.service
+    enabled: true
+    state: restarted
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - not ansible_check_mode
+    - container_observer_script.changed or container_observer_service.changed
+
+- name: Keep the container observer active
+  ansible.builtin.systemd_service:
+    name: albam-mate-container-observer.service
+    enabled: true
+    state: started
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - not ansible_check_mode
+    - not (container_observer_script.changed or container_observer_service.changed)
+
+- name: Restart the OPS-03 application event sanitizer after contract changes
+  ansible.builtin.systemd_service:
+    name: albam-mate-ops03-log-observer.service
+    enabled: true
+    state: restarted
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - not ansible_check_mode
+    - ops03_log_observer_script.changed or ops03_log_observer_service.changed
+
+- name: Keep the OPS-03 application event sanitizer active
+  ansible.builtin.systemd_service:
+    name: albam-mate-ops03-log-observer.service
+    enabled: true
+    state: started
+  when:
+    - albam_mate_node in ['app-a', 'app-b']
+    - not ansible_check_mode
+    - not (ops03_log_observer_script.changed or ops03_log_observer_service.changed)
+
+- name: Restart the OPS-02 saturation observer after contract changes
+  ansible.builtin.systemd_service:
+    name: albam-mate-ops02-observer.service
+    enabled: true
+    state: restarted
+  when:
+    - albam_mate_node in ['app-a', 'app-b', 'postgres', 'redis']
+    - not ansible_check_mode
+    - ops02_observer_script.changed or ops02_observer_service.changed
+
+- name: Keep the OPS-02 saturation observer active
+  ansible.builtin.systemd_service:
+    name: albam-mate-ops02-observer.service
+    enabled: true
+    state: started
+  when:
+    - albam_mate_node in ['app-a', 'app-b', 'postgres', 'redis']
+    - not ansible_check_mode
+    - not (ops02_observer_script.changed or ops02_observer_service.changed)
+
+- name: Restart the Nginx timing sanitizer after contract changes
+  ansible.builtin.systemd_service:
+    name: albam-mate-nginx-timing-observer.service
+    enabled: true
+    state: restarted
+  when:
+    - albam_mate_node == 'app-a'
+    - not ansible_check_mode
+    - nginx_timing_observer_script.changed or nginx_timing_observer_service.changed
+
+- name: Keep the Nginx timing sanitizer active
+  ansible.builtin.systemd_service:
+    name: albam-mate-nginx-timing-observer.service
+    enabled: true
+    state: started
+  when:
+    - albam_mate_node == 'app-a'
+    - not ansible_check_mode
+    - not (nginx_timing_observer_script.changed or nginx_timing_observer_service.changed)

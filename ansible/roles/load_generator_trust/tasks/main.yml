@@ -1,0 +1,16 @@
+---
+- name: Install the run CA in the load-generator trust store
+  ansible.builtin.copy:
+    content: "{{ hostvars[groups['nginx_nodes'][0]].albam_mate_test_ca.content | b64decode }}"
+    dest: "/etc/pki/ca-trust/source/anchors/albam-mate-{{ albam_mate_stack_id }}.pem"
+    owner: root
+    group: root
+    mode: "0644"
+  when: not ansible_check_mode
+
+- name: Refresh the load-generator CA trust
+  ansible.builtin.command:
+    argv:
+      - update-ca-trust
+  when: not ansible_check_mode
+  changed_when: true

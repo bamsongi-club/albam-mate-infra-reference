@@ -1,0 +1,95 @@
+---
+- name: Send one synthetic authentication probe through App1 Nginx
+  hosts: load_generators
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Validate the bounded HTTP probe contract
+      ansible.builtin.assert:
+        that:
+          - load_test_access_enabled | bool
+          - ops03_expected_status_family in ['4', '5']
+        fail_msg: OPS-03 probe requires the managed load generator and expected family 4 or 5.
+
+    - name: Send the non-user synthetic login probe
+      block:
+        - name: Create the bounded probe workspace
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: albam-mate-ops03-probe-
+          register: ops03_probe_workspace
+          no_log: true
+
+        - name: Request a public CSRF token without creating a server session
+          ansible.builtin.command:
+            argv:
+              - curl
+              - --silent
+              - --show-error
+              - --insecure
+              - --cookie-jar
+              - "{{ ops03_probe_workspace.path }}/cookies.txt"
+              - --output
+              - "{{ ops03_probe_workspace.path }}/csrf.json"
+              - --write-out
+              - "%{http_code}"
+              - "{{ target_https_url }}/api/auth/csrf"
+          register: ops03_csrf_response
+          changed_when: true
+          no_log: true
+
+        - name: Require the public CSRF token response
+          ansible.builtin.assert:
+            that: ops03_csrf_response.stdout == '200'
+            fail_msg: The controlled probe could not obtain a CSRF token.
+          no_log: true
+
+        - name: Read the bounded CSRF token
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - >-
+                import json,sys; token=json.load(open(sys.argv[1], encoding='utf-8'))['data']['token'];
+                assert isinstance(token, str) and 1 <= len(token) <= 512; print(token)
+              - "{{ ops03_probe_workspace.path }}/csrf.json"
+          register: ops03_csrf_token
+          changed_when: false
+          no_log: true
+
+        - name: Send the CSRF-valid synthetic login request
+          ansible.builtin.command:
+            argv:
+              - curl
+              - --silent
+              - --show-error
+              - --insecure
+              - --cookie
+              - "{{ ops03_probe_workspace.path }}/cookies.txt"
+              - --output
+              - /dev/null
+              - --write-out
+              - "%{http_code}"
+              - --header
+              - "Content-Type: application/json"
+              - --header
+              - "X-XSRF-TOKEN: {{ ops03_csrf_token.stdout }}"
+              - --data
+              - '{"email":"ops03-probe@example.invalid","password":"Ops03-Probe-Password-123!"}'
+              - "{{ target_https_url }}/api/auth/login"
+          register: ops03_probe
+          changed_when: true
+          no_log: true
+      always:
+        - name: Remove the bounded probe workspace
+          ansible.builtin.file:
+            path: "{{ ops03_probe_workspace.path }}"
+            state: absent
+          when: ops03_probe_workspace.path is defined
+          no_log: true
+
+    - name: Require the expected HTTP status family
+      ansible.builtin.assert:
+        that:
+          - ops03_probe.stdout is match('^' + ops03_expected_status_family + '[0-9][0-9]$')
+        fail_msg: The controlled probe did not return the expected status family.

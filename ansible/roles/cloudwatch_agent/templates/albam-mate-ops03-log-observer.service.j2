@@ -1,0 +1,26 @@
+[Unit]
+Description=Sanitize Albam Mate OPS-03 application events for CloudWatch
+Requires=docker.service amazon-cloudwatch-agent.service
+After=docker.service amazon-cloudwatch-agent.service
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/local/bin/albam-mate-ops03-log-observer \
+  --project {{ deployment_role }} \
+  --role {{ deployment_role }} \
+  --environment {{ albam_mate_environment }} \
+  --stack-id {{ albam_mate_stack_id }} \
+  --instance-id {{ inventory_hostname }} \
+  --release-env /etc/albam-mate/{{ deployment_role }}.nonsecret.env
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/albam-mate /var/log/albam-mate
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,9 @@
+---
+- name: Bootstrap hosts
+  ansible.builtin.import_playbook: bootstrap.yml
+
+- name: Configure monitoring
+  ansible.builtin.import_playbook: monitoring.yml
+
+- name: Verify hosts
+  ansible.builtin.import_playbook: verify.yml

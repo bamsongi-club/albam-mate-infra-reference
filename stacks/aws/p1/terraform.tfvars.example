@@ -1,0 +1,59 @@
+aws_region     = "ap-northeast-2"
+aws_account_id = "123456789012"
+
+# 팀원마다 자기 것으로 바꾼다. stack_id 가 리소스 이름·태그·state key 를 전부
+# 결정하므로 서로 다르게만 두면 각자 독립된 스택이 뜬다.
+stack_id = "perf-jiho"
+owner    = "jiho"
+domain   = "notification"
+
+# 깜빡하고 안 내렸을 때 태그만 보고 알아볼 수 있게 남긴다. 자동 삭제는 하지 않는다.
+expires_at = "2026-08-08T20:00:00Z"
+
+# 팀원 전원이 같은 값을 써야 결과가 비교 가능하다.
+availability_zones = ["ap-northeast-2a", "ap-northeast-2c"]
+ami_id             = "ami-0123456789abcdef0"
+
+app_instance_type      = "t4g.micro"
+postgres_instance_type = "t4g.micro"
+redis_instance_type    = "t4g.micro"
+
+root_volume_size          = 8
+postgres_data_volume_size = 20
+redis_data_volume_size    = 10
+
+# Spring 은 애플리케이션 보안 그룹 안에서만 열린다.
+app_port = 8080
+
+# --- 용도에 따라 아래 세 줄만 바꾼다 ---
+#
+# 부하 테스트: load_generator_enabled = true, load_test_access_enabled = true,
+#              public_access_cidrs = []
+#              → 443 이 부하 발생기 EIP /32 에만 열린다.
+#
+# 발표·데모:   load_generator_enabled = false, load_test_access_enabled = false,
+#              public_access_cidrs = ["내IP/32"]
+#              → 부하 발생기(c7g.large)를 안 만들어 비용을 아낀다.
+#
+# 내 IP 확인:  curl -s https://checkip.amazonaws.com
+# 청중도 접속해야 하면 ["0.0.0.0/0"] 을 쓴다. 끝나면 반드시 내린다.
+
+load_generator_enabled   = true
+load_test_access_enabled = true
+public_access_cidrs      = []
+
+internal_zone_name   = "perf-jiho.albam.internal"
+ssm_parameter_prefix = "/albam-mate/perf/perf-jiho"
+
+# bootstrap output을 복사한다. 실제 이메일은 이 ignored tfvars에만 둔다.
+operations_receipt_bucket_name = "replace-with-bootstrap-operations-receipt-bucket"
+operations_lock_table_name     = "replace-with-bootstrap-operations-lock-table"
+operations_alert_email         = null
+
+# #730의 CloudWatch Agent/log group 인프라가 배포되면 실제 group을 넣는다.
+# 비어 있으면 restart가 ACTIVE 전환 전에 안전하게 실패한다.
+operations_log_group_names = []
+
+tags = {
+  CostCenter = "p1-performance"
+}

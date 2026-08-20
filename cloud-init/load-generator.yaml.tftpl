@@ -1,0 +1,10 @@
+#cloud-config
+write_files:
+  - path: /etc/albam-mate/node.env
+    owner: root:root
+    permissions: '0644'
+    content: |
+      ALBAM_MATE_NODE=${node_name}
+      ALBAM_MATE_ROLE=load-generator
+runcmd:
+  - [systemctl, enable, --now, amazon-ssm-agent]

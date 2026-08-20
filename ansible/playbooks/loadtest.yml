@@ -1,0 +1,102 @@
+---
+- name: Run the k6 scenario on the managed load generator
+  hosts: load_generators
+  become: true
+  vars:
+    run_stamp: "{{ lookup('pipe', 'date -u +%Y%m%dT%H%M%SZ') }}"
+    remote_dir: /opt/albam-mate-load
+  tasks:
+    - name: Require an open test window
+      ansible.builtin.assert:
+        that:
+          - load_test_access_enabled | bool
+        fail_msg: >-
+          load_test_access_enabled must be true so the load generator EIP can reach App1.
+
+    - name: Upload the k6 scenario
+      ansible.builtin.copy:
+        src: "{{ results_dir | dirname }}/scenario.js"
+        dest: "{{ remote_dir }}/scenario.js"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Remove any fixture left by an interrupted earlier run
+      ansible.builtin.file:
+        path: "{{ remote_dir }}/fixture.json"
+        state: absent
+      no_log: true
+
+    - name: Upload the optional k6 fixture
+      ansible.builtin.copy:
+        src: "{{ results_dir | dirname }}/{{ loadtest_fixture_filename }}"
+        dest: "{{ remote_dir }}/fixture.json"
+        owner: root
+        group: root
+        mode: "0600"
+      when: loadtest_fixture_enabled | bool
+      no_log: true
+
+    - name: Run k6 against the deployed stack
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k6
+          - run
+          - --summary-export
+          - "{{ remote_dir }}/summary-{{ run_stamp }}.json"
+          - "{{ remote_dir }}/scenario.js"
+        chdir: "{{ remote_dir }}"
+      environment: >-
+        {{
+          k6_environment | default({}, true) | combine({
+            'ALBAM_MATE_TARGET_URL': target_https_url,
+            'K6_BASE_URL': target_https_url,
+            'K6_ORIGIN': target_https_url
+          }) | combine(
+            ({'K6_CHAT_FIXTURE': remote_dir + '/fixture.json'})
+            if (loadtest_fixture_enabled | bool) else {}
+          )
+        }}
+      register: k6_run
+      changed_when: true
+      failed_when: false
+
+    # k6가 끝나면 summary 회수와 무관하게 credential fixture를 먼저 없앤다.
+    # fetch 실패가 fixture 보존으로 이어지지 않게 하는 보안 경계다.
+    - name: Remove the optional k6 fixture from the load generator
+      ansible.builtin.file:
+        path: "{{ remote_dir }}/fixture.json"
+        state: absent
+      when: loadtest_fixture_enabled | bool
+      no_log: true
+
+    - name: Save the k6 console output
+      ansible.builtin.copy:
+        content: "{{ k6_run.stdout }}\n{{ k6_run.stderr }}\n"
+        dest: "{{ remote_dir }}/console-{{ run_stamp }}.log"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Fetch the results
+      ansible.builtin.fetch:
+        src: "{{ remote_dir }}/{{ item }}-{{ run_stamp }}.{{ 'json' if item == 'summary' else 'log' }}"
+        dest: "{{ results_dir }}/"
+        flat: true
+      loop:
+        - summary
+        - console
+
+    - name: Report the k6 exit status
+      ansible.builtin.debug:
+        msg: >-
+          k6 exited with {{ k6_run.rc }}.
+          {{ 'Thresholds passed.' if k6_run.rc == 0 else 'Check the console log for threshold failures.' }}
+
+    # 결과를 모두 회수한 뒤에 실패시킨다. threshold 위반은 실행 실패이므로
+    # CI 나 호출한 쪽이 종료 코드로 알 수 있어야 한다.
+    - name: Fail the run when k6 reported a threshold violation
+      ansible.builtin.fail:
+        msg: >-
+          k6 exited with {{ k6_run.rc }}. Results were still collected in {{ results_dir }}.
+      when: k6_run.rc != 0

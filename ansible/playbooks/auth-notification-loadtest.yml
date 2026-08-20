@@ -1,0 +1,756 @@
+---
+- name: Verify the deployed release and effective App settings before any reset
+  hosts: app_nodes
+  become: true
+  vars:
+    app_release_dir: "/opt/albam-mate/releases/{{ release_sha }}/{{ deployment_role }}"
+    effective_settings_file: "/tmp/albam-mate-load-{{ load_test_run_id }}-{{ deployment_role }}-effective-settings.json"
+  tasks:
+    - name: Inspect only non-secret settings and pinned image metadata
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          python3 - \
+            {{ deployment_role | quote }} \
+            {{ release_sha | quote }} \
+            {{ backend_image | quote }} \
+            {{ web_image | quote }} \
+            {{ (load_test_state_reset_enabled | bool) | ternary('true', 'false') | quote }} \
+            {{ (app_release_dir + '/compose.yml') | quote }} \
+            {{ (app_release_dir + '/compose.override.yml') | quote }} \
+            /etc/albam-mate/{{ deployment_role }}.env \
+            {{ effective_settings_file | quote }} <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          role, release_sha, backend_image, web_image, performance_required = sys.argv[1:6]
+          compose_file, override_file, env_file, output_file = sys.argv[6:10]
+          compose = [
+              "docker", "compose", "--env-file", env_file,
+              "-f", compose_file, "-f", override_file,
+          ]
+
+          def inspect_service(service):
+              container_id = subprocess.check_output(
+                  compose + ["ps", "-q", service], text=True).strip()
+              if not container_id:
+                  raise SystemExit(f"{role} {service} container is not running")
+              return json.loads(subprocess.check_output(
+                  ["docker", "inspect", container_id], text=True))[0]
+
+          spring = inspect_service("spring")
+          environment = dict(item.split("=", 1) for item in spring["Config"].get("Env", []) if "=" in item)
+          expected = {
+              "APP_SECURITY_AUTHREQUEST_SIGNUPLIMIT": "5",
+              "APP_SECURITY_AUTHREQUEST_HASHSLOTS": "4",
+              "APP_SECURITY_PASSWORD_BCRYPTCOST": "10",
+              "APP_NOTIFICATION_RELAY_POLLINTERVAL": "5s",
+              "APP_NOTIFICATION_RELAY_MAXEVENTSPERRUN": "50",
+              "JDK_JAVA_OPTIONS": "-Xmx256m",
+              "ALBAM_MATE_DB_MAXIMUM_POOL_SIZE": "8",
+              "SERVER_TOMCAT_MBEANREGISTRY_ENABLED": "true",
+          }
+          if performance_required == "true":
+              expected.update({
+                  "ALBAM_MATE_LOGIN_LIMIT": "20000",
+                  "APP_SECURITY_AUTHREQUEST_LOGINFAILURELIMIT": "20000",
+              })
+          mismatches = {
+              key: {"expected": value, "actual": environment.get(key)}
+              for key, value in expected.items() if environment.get(key) != value
+          }
+          spring_revision = spring["Config"].get("Labels", {}).get("org.opencontainers.image.revision")
+          if spring["Config"].get("Image") != backend_image:
+              mismatches["backendImage"] = {"expected": backend_image, "actual": spring["Config"].get("Image")}
+          if spring_revision != release_sha:
+              mismatches["backendRevision"] = {"expected": release_sha, "actual": spring_revision}
+          services = {
+              "spring": {
+                  "image": spring["Config"].get("Image"),
+                  "imageId": spring.get("Image"),
+                  "revision": spring_revision,
+                  "memoryLimitBytes": spring["HostConfig"].get("Memory"),
+              }
+          }
+          if role == "app1":
+              web = inspect_service("web")
+              web_revision = web["Config"].get("Labels", {}).get("org.opencontainers.image.revision")
+              if web["Config"].get("Image") != web_image:
+                  mismatches["webImage"] = {"expected": web_image, "actual": web["Config"].get("Image")}
+              if web_revision != release_sha:
+                  mismatches["webRevision"] = {"expected": release_sha, "actual": web_revision}
+              services["web"] = {
+                  "image": web["Config"].get("Image"),
+                  "imageId": web.get("Image"),
+                  "revision": web_revision,
+              }
+          result = {
+              "role": role,
+              "releaseSha": release_sha,
+              "performanceProfileRequired": performance_required == "true",
+              "verified": not mismatches,
+              "settings": {key: environment.get(key) for key in sorted(expected)},
+              "services": services,
+              "mismatches": mismatches,
+          }
+          with open(output_file, "w", encoding="utf-8") as output:
+              json.dump(result, output, ensure_ascii=False, indent=2, sort_keys=True)
+              output.write("\n")
+          if mismatches:
+              raise SystemExit("effective App settings or image revision mismatch")
+          PY
+        executable: /bin/bash
+      register: effective_settings_check
+      changed_when: false
+      failed_when: false
+
+    - name: Fetch the effective settings evidence
+      ansible.builtin.fetch:
+        src: "{{ effective_settings_file }}"
+        dest: "{{ results_dir }}/{{ load_test_run_id }}/effective-settings-{{ deployment_role }}.json"
+        flat: true
+
+    - name: Remove the temporary effective settings evidence
+      ansible.builtin.file:
+        path: "{{ effective_settings_file }}"
+        state: absent
+
+    - name: Stop before reset when effective settings or image revision differ
+      ansible.builtin.fail:
+        msg: "{{ deployment_role }} effective settings or image revision verification failed."
+      when: effective_settings_check.rc != 0
+
+- name: Stop both App nodes before a capacity Run reset
+  hosts: app_nodes
+  become: true
+  tasks:
+    - name: Stop the current App Compose project
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - --env-file
+          - "/etc/albam-mate/{{ deployment_role }}.env"
+          - -f
+          - "/opt/albam-mate/releases/{{ release_sha }}/{{ deployment_role }}/compose.yml"
+          - -f
+          - "/opt/albam-mate/releases/{{ release_sha }}/{{ deployment_role }}/compose.override.yml"
+          - stop
+      when: load_test_state_reset_enabled | bool
+      changed_when: true
+
+- name: Reset the dedicated PostgreSQL schema before a capacity Run
+  hosts: postgres_nodes
+  become: true
+  vars:
+    postgres_release_dir: "/opt/albam-mate/releases/{{ release_sha }}/postgres"
+  tasks:
+    - name: Require the exact performance stack reset acknowledgement
+      ansible.builtin.assert:
+        that:
+          - performance_state_reset_ack == albam_mate_stack_id
+        fail_msg: The PostgreSQL reset acknowledgement must equal the performance stack ID.
+      when: load_test_state_reset_enabled | bool
+
+    - name: Drop and recreate only the deployed application schema
+      ansible.builtin.shell:
+        cmd: >-
+          set -euo pipefail;
+          docker compose
+          --env-file /etc/albam-mate/postgres.env
+          -f {{ (postgres_release_dir + '/compose.yml') | quote }}
+          -f {{ (postgres_release_dir + '/compose.override.yml') | quote }}
+          exec -T postgres sh -c
+          'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+          -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION CURRENT_USER;"'
+        executable: /bin/bash
+      when: load_test_state_reset_enabled | bool
+      changed_when: true
+
+- name: Reset the dedicated Redis DB before a capacity Run
+  hosts: redis_nodes
+  become: true
+  vars:
+    redis_release_dir: "/opt/albam-mate/releases/{{ release_sha }}/redis"
+  tasks:
+    - name: Require the exact performance stack reset acknowledgement
+      ansible.builtin.assert:
+        that:
+          - performance_state_reset_ack == albam_mate_stack_id
+        fail_msg: The Redis reset acknowledgement must equal the performance stack ID.
+      when: load_test_state_reset_enabled | bool
+
+    - name: Flush only the deployed Redis logical DB
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - --env-file
+          - /etc/albam-mate/redis.env
+          - -f
+          - "{{ redis_release_dir }}/compose.yml"
+          - -f
+          - "{{ redis_release_dir }}/compose.override.yml"
+          - exec
+          - -T
+          - redis
+          - redis-cli
+          - FLUSHDB
+      when: load_test_state_reset_enabled | bool
+      changed_when: true
+
+- name: Start App2 so Flyway is applied after the reset
+  hosts: app_nodes:!nginx_nodes
+  become: true
+  tasks:
+    - name: Start App2 and wait for health checks
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - --env-file
+          - /etc/albam-mate/app2.env
+          - -f
+          - "/opt/albam-mate/releases/{{ release_sha }}/app2/compose.yml"
+          - -f
+          - "/opt/albam-mate/releases/{{ release_sha }}/app2/compose.override.yml"
+          - up
+          - -d
+          - --wait
+      when: load_test_state_reset_enabled | bool
+      changed_when: true
+
+- name: Start App1 after App2 and wait for health checks
+  hosts: nginx_nodes
+  become: true
+  tasks:
+    - name: Start App1 and wait for health checks
+      ansible.builtin.command:
+        argv:
+          - docker
+          - compose
+          - --env-file
+          - /etc/albam-mate/app1.env
+          - -f
+          - "/opt/albam-mate/releases/{{ release_sha }}/app1/compose.yml"
+          - -f
+          - "/opt/albam-mate/releases/{{ release_sha }}/app1/compose.override.yml"
+          - up
+          - -d
+          - --wait
+      when: load_test_state_reset_enabled | bool
+      changed_when: true
+
+- name: Prepare the application-owned load-test fixture
+  hosts: postgres_nodes
+  become: true
+  vars:
+    postgres_release_dir: "/opt/albam-mate/releases/{{ release_sha }}/postgres"
+    fixture_file: "/tmp/albam-mate-load-{{ load_test_run_id }}-users.sql"
+    backlog_fixture_file: "/tmp/albam-mate-load-{{ load_test_run_id }}-notification-backlog.sql"
+  tasks:
+    - name: Validate the fixed release and Run ID contract
+      ansible.builtin.assert:
+        that:
+          - load_test_access_enabled | bool
+          - release_sha is match('^[0-9a-f]{40}$')
+          - load_test_run_id is match('^[a-z0-9][a-z0-9._-]{0,79}$')
+          - load_test_scenario_file is match('^[a-z0-9-]+[.]js$')
+          - load_test_user_count | int >= 2
+          - load_test_notification_backlog_room_count | int >= 1
+          - load_test_notification_backlog_per_user | int >= 1
+          - load_test_notification_backlog_unread_percent | int >= 0
+          - load_test_notification_backlog_unread_percent | int <= 100
+        fail_msg: The load test requires an open window, fixed release SHA, safe Run ID, and scenario name.
+
+    - name: Upload and apply the Run ID scoped user fixture
+      block:
+        - name: Upload the user fixture
+          ansible.builtin.copy:
+            src: "{{ load_test_bundle_dir }}/fixtures/users.sql"
+            dest: "{{ fixture_file }}"
+            owner: root
+            group: root
+            mode: "0600"
+
+        - name: Apply the fixture through the deployed PostgreSQL container
+          ansible.builtin.shell:
+            cmd: >-
+              set -euo pipefail;
+              docker compose
+              --env-file /etc/albam-mate/postgres.env
+              -f {{ (postgres_release_dir + '/compose.yml') | quote }}
+              -f {{ (postgres_release_dir + '/compose.override.yml') | quote }}
+              exec -T postgres sh -c
+              'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v run_id="$1" -v user_count="$2"'
+              _ {{ load_test_run_id | quote }} {{ load_test_user_count }}
+              < {{ fixture_file | quote }}
+            executable: /bin/bash
+          changed_when: true
+      always:
+        - name: Remove the uploaded fixture
+          ansible.builtin.file:
+            path: "{{ fixture_file }}"
+            state: absent
+
+    - name: Upload and apply the notification read-path backlog
+      when: load_test_notification_backlog_enabled | bool
+      block:
+        - name: Upload the notification backlog fixture
+          ansible.builtin.copy:
+            src: "{{ load_test_bundle_dir }}/fixtures/notification-backlog.sql"
+            dest: "{{ backlog_fixture_file }}"
+            owner: root
+            group: root
+            mode: "0600"
+
+        - name: Apply the notification backlog through the deployed PostgreSQL container
+          ansible.builtin.shell:
+            cmd: >-
+              set -euo pipefail;
+              docker compose
+              --env-file /etc/albam-mate/postgres.env
+              -f {{ (postgres_release_dir + '/compose.yml') | quote }}
+              -f {{ (postgres_release_dir + '/compose.override.yml') | quote }}
+              exec -T postgres sh -c
+              'exec psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+              -v run_id="$1" -v user_count="$2" -v room_count="$3"
+              -v notifications_per_user="$4" -v unread_percent="$5"'
+              _ {{ load_test_run_id | quote }} {{ load_test_user_count }}
+              {{ load_test_notification_backlog_room_count }}
+              {{ load_test_notification_backlog_per_user }}
+              {{ load_test_notification_backlog_unread_percent }}
+              < {{ backlog_fixture_file | quote }}
+            executable: /bin/bash
+          changed_when: true
+      always:
+        - name: Remove the uploaded notification backlog fixture
+          ansible.builtin.file:
+            path: "{{ backlog_fixture_file }}"
+            state: absent
+
+- name: Start the 15-second role collectors before k6
+  hosts: app_nodes:postgres_nodes:redis_nodes:load_generators
+  become: true
+  vars:
+    metric_role: "{{ deployment_role | default(albam_mate_node) }}"
+    metric_dir: "/opt/albam-mate-load/metrics/{{ load_test_run_id }}"
+    metric_file: "{{ metric_dir }}/{{ metric_role }}.csv"
+    diagnostic_file: "{{ metric_dir }}/{{ metric_role }}.jsonl"
+  tasks:
+    - name: Create the role metric directory
+      ansible.builtin.file:
+        path: "{{ metric_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Upload the role metric collector
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../files/collect-performance-sample.py"
+        dest: "{{ metric_dir }}/collect-performance-sample.py"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Start the collector and record its PID
+      ansible.builtin.shell:
+        cmd: >-
+          set -euo pipefail;
+          test ! -e {{ (metric_dir + '/collector.pid') | quote }};
+          nohup python3 {{ (metric_dir + '/collect-performance-sample.py') | quote }}
+          --role {{ metric_role | quote }} --interval 15 --output {{ metric_file | quote }}
+          --diagnostic-output {{ diagnostic_file | quote }}
+          > {{ (metric_dir + '/collector.log') | quote }} 2>&1 &
+          echo $! > {{ (metric_dir + '/collector.pid') | quote }}
+        executable: /bin/bash
+      changed_when: true
+
+- name: Run k6 and collect its Run ID scoped artifacts
+  hosts: load_generators
+  become: true
+  vars:
+    remote_dir: "/opt/albam-mate-load/runs/{{ load_test_run_id }}"
+  tasks:
+    - name: Require an open test window
+      ansible.builtin.assert:
+        that:
+          - load_test_access_enabled | bool
+          - load_test_run_id is match('^[a-z0-9][a-z0-9._-]{0,79}$')
+          - load_test_scenario_file is match('^[a-z0-9-]+[.]js$')
+        fail_msg: load_test_access_enabled, a safe Run ID, and a safe scenario file are required.
+
+    - name: Check whether the remote Run ID already exists
+      ansible.builtin.stat:
+        path: "{{ remote_dir }}"
+      register: remote_run_dir
+
+    - name: Refuse to overwrite a previous remote run
+      ansible.builtin.assert:
+        that:
+          - not remote_run_dir.stat.exists
+        fail_msg: "Remote Run ID already exists: {{ load_test_run_id }}"
+
+    - name: Create the remote Run ID directory
+      ansible.builtin.file:
+        path: "{{ remote_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Upload the fixed-release k6 bundle
+      ansible.builtin.copy:
+        src: "{{ load_test_bundle_dir }}/"
+        dest: "{{ remote_dir }}/"
+        owner: root
+        group: root
+        mode: preserve
+
+    - name: Record the UTC start time
+      ansible.builtin.command:
+        argv:
+          - date
+          - --utc
+          - --iso-8601=seconds
+      register: run_started_command
+      changed_when: false
+
+    - name: Expose the UTC start time to the app log collection play
+      ansible.builtin.set_fact:
+        load_test_started_at: "{{ run_started_command.stdout | trim }}"
+
+    - name: Run k6 against the deployed stack
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/k6
+          - run
+          - --summary-export
+          - "{{ remote_dir }}/k6-summary.json"
+          - "{{ remote_dir }}/{{ load_test_scenario_file }}"
+        chdir: "{{ remote_dir }}"
+      environment: >-
+        {{ load_test_environment | combine({
+          'ALBAM_MATE_TARGET_URL': target_https_url,
+          'ALBAM_MATE_RUN_ID': load_test_run_id
+        }) }}
+      register: k6_run
+      changed_when: true
+      failed_when: false
+
+    - name: Record the UTC finish time
+      ansible.builtin.command:
+        argv:
+          - date
+          - --utc
+          - --iso-8601=seconds
+      register: run_finished_command
+      changed_when: false
+
+    - name: Save the k6 console output
+      ansible.builtin.copy:
+        content: |-
+          run_id={{ load_test_run_id }}
+          scenario={{ load_test_scenario_file }}
+          k6_exit_code={{ k6_run.rc }}
+          {{ k6_run.stdout }}
+          {{ k6_run.stderr }}
+        dest: "{{ remote_dir }}/k6-console.log"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Check whether k6 wrote its summary
+      ansible.builtin.stat:
+        path: "{{ remote_dir }}/k6-summary.json"
+      register: k6_summary
+
+    - name: Write a summary placeholder when k6 stopped before export
+      ansible.builtin.copy:
+        content: "{{ {'error': 'k6 summary was not exported', 'k6ExitCode': k6_run.rc} | to_nice_json }}\n"
+        dest: "{{ remote_dir }}/k6-summary.json"
+        owner: root
+        group: root
+        mode: "0644"
+      when: not k6_summary.stat.exists
+
+    - name: Write the reproducibility manifest
+      ansible.builtin.copy:
+        content: >-
+          {{ {
+            'runId': load_test_run_id,
+            'stackId': albam_mate_stack_id,
+            'scenario': load_test_scenario_file,
+            'releaseSha': release_sha,
+            'backendImage': backend_image,
+            'webImage': web_image,
+            'postgresImage': postgres_image,
+            'redisImage': redis_image,
+            'k6Version': k6_version,
+            'targetUrl': target_https_url,
+            'scenarioEnvironment': load_test_environment,
+            'fixtureUserCount': load_test_user_count,
+            'notificationBacklog': {
+              'applied': load_test_notification_backlog_enabled | bool,
+              'roomCount': load_test_notification_backlog_room_count,
+              'notificationsPerUser': load_test_notification_backlog_per_user,
+              'unreadPercent': load_test_notification_backlog_unread_percent
+            },
+            'startedAt': run_started_command.stdout | trim,
+            'finishedAt': run_finished_command.stdout | trim,
+            'k6ExitCode': k6_run.rc
+          } | to_nice_json }}
+        dest: "{{ remote_dir }}/manifest.json"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Fetch the k6 artifacts
+      ansible.builtin.fetch:
+        src: "{{ remote_dir }}/{{ item }}"
+        dest: "{{ results_dir }}/{{ load_test_run_id }}/{{ item }}"
+        flat: true
+      loop:
+        - manifest.json
+        - k6-summary.json
+        - k6-console.log
+
+    - name: Report the k6 exit status
+      ansible.builtin.debug:
+        msg: >-
+          Run {{ load_test_run_id }}: k6 exited with {{ k6_run.rc }}.
+          {{ 'Thresholds passed.' if k6_run.rc == 0 else 'Artifacts were collected before reporting failure.' }}
+
+- name: Stop and fetch every 15-second role collector
+  hosts: app_nodes:postgres_nodes:redis_nodes:load_generators
+  become: true
+  vars:
+    metric_role: "{{ deployment_role | default(albam_mate_node) }}"
+    metric_dir: "/opt/albam-mate-load/metrics/{{ load_test_run_id }}"
+  tasks:
+    - name: Stop the collector and wait for its final flush
+      ansible.builtin.shell:
+        cmd: >-
+          set -euo pipefail;
+          pid="$(cat {{ (metric_dir + '/collector.pid') | quote }})";
+          kill "$pid" 2>/dev/null || true;
+          for attempt in $(seq 1 20); do
+            kill -0 "$pid" 2>/dev/null || exit 0;
+            sleep 1;
+          done;
+          kill -KILL "$pid" 2>/dev/null || true
+        executable: /bin/bash
+      changed_when: true
+
+    - name: Fetch the role metric CSV
+      ansible.builtin.fetch:
+        src: "{{ metric_dir }}/{{ metric_role }}.csv"
+        dest: "{{ results_dir }}/{{ load_test_run_id }}/metrics-{{ metric_role }}.csv"
+        flat: true
+
+    - name: Fetch the role diagnostic JSONL
+      ansible.builtin.fetch:
+        src: "{{ metric_dir }}/{{ metric_role }}.jsonl"
+        dest: "{{ results_dir }}/{{ load_test_run_id }}/diagnostics-{{ metric_role }}.jsonl"
+        flat: true
+
+    - name: Fetch the collector log
+      ansible.builtin.fetch:
+        src: "{{ metric_dir }}/collector.log"
+        dest: "{{ results_dir }}/{{ load_test_run_id }}/collector-{{ metric_role }}.log"
+        flat: true
+
+- name: Collect final PostgreSQL state and top query evidence
+  hosts: postgres_nodes
+  become: true
+  vars:
+    postgres_release_dir: "/opt/albam-mate/releases/{{ release_sha }}/postgres"
+    postgres_diagnostics_file: "/tmp/albam-mate-load-{{ load_test_run_id }}-postgres-diagnostics.json"
+    postgres_top_queries_file: "/tmp/albam-mate-load-{{ load_test_run_id }}-postgres-top-queries.json"
+  tasks:
+    - name: Write the final PostgreSQL relay and connection state
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          docker compose --env-file /etc/albam-mate/postgres.env \
+          -f {{ (postgres_release_dir + '/compose.yml') | quote }} \
+          -f {{ (postgres_release_dir + '/compose.override.yml') | quote }} \
+          exec -T postgres sh -c 'exec psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+          > {{ postgres_diagnostics_file | quote }} <<'SQL'
+          SELECT json_build_object(
+            'capturedAt', clock_timestamp(),
+            'connections', (SELECT count(*) FROM pg_stat_activity),
+            'activeConnections', (SELECT count(*) FROM pg_stat_activity WHERE state = 'active'),
+            'waitingLocks', (SELECT count(*) FROM pg_locks WHERE NOT granted),
+            'processableOutboxCount', count(*) FILTER (
+              WHERE status IN ('PENDING', 'RETRY_WAIT') AND available_at <= clock_timestamp()
+            ),
+            'oldestProcessableAgeMs', COALESCE(EXTRACT(EPOCH FROM (
+              clock_timestamp() - min(available_at) FILTER (
+                WHERE status IN ('PENDING', 'RETRY_WAIT') AND available_at <= clock_timestamp()
+              )
+            )) * 1000, 0)
+          ) FROM notification_outbox_events;
+          SQL
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Write top-cost PostgreSQL queries when pg_stat_statements is available
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          if docker compose --env-file /etc/albam-mate/postgres.env \
+            -f {{ (postgres_release_dir + '/compose.yml') | quote }} \
+            -f {{ (postgres_release_dir + '/compose.override.yml') | quote }} \
+            exec -T postgres sh -c 'exec psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL' | grep -qx 1
+          SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements';
+          SQL
+          then
+            docker compose --env-file /etc/albam-mate/postgres.env \
+              -f {{ (postgres_release_dir + '/compose.yml') | quote }} \
+              -f {{ (postgres_release_dir + '/compose.override.yml') | quote }} \
+              exec -T postgres sh -c 'exec psql -At -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
+              > {{ postgres_top_queries_file | quote }} <<'SQL'
+          SELECT COALESCE(json_agg(row_to_json(q)), '[]'::json) FROM (
+            SELECT queryid, calls, total_exec_time, mean_exec_time, rows, left(query, 500) AS query
+            FROM pg_stat_statements
+            ORDER BY total_exec_time DESC
+            LIMIT 20
+          ) q;
+          SQL
+          else
+            printf '%s\n' '{"available":false,"reason":"pg_stat_statements extension is not installed"}' \
+              > {{ postgres_top_queries_file | quote }}
+          fi
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Fetch PostgreSQL diagnostics
+      ansible.builtin.fetch:
+        src: "{{ item.src }}"
+        dest: "{{ results_dir }}/{{ load_test_run_id }}/{{ item.dest }}"
+        flat: true
+      loop:
+        - { src: "{{ postgres_diagnostics_file }}", dest: postgres-diagnostics.json }
+        - { src: "{{ postgres_top_queries_file }}", dest: postgres-top-queries.json }
+
+- name: Collect final Redis state
+  hosts: redis_nodes
+  become: true
+  vars:
+    redis_release_dir: "/opt/albam-mate/releases/{{ release_sha }}/redis"
+    redis_diagnostics_file: "/tmp/albam-mate-load-{{ load_test_run_id }}-redis-info.txt"
+  tasks:
+    - name: Write Redis memory, clients, stats, errors, commands, persistence, and latency state
+      ansible.builtin.shell:
+        cmd: >-
+          set -euo pipefail;
+          docker compose --env-file /etc/albam-mate/redis.env
+          -f {{ (redis_release_dir + '/compose.yml') | quote }}
+          -f {{ (redis_release_dir + '/compose.override.yml') | quote }}
+          exec -T redis redis-cli INFO memory clients stats errorstats commandstats persistence
+          > {{ redis_diagnostics_file | quote }};
+          docker compose --env-file /etc/albam-mate/redis.env
+          -f {{ (redis_release_dir + '/compose.yml') | quote }}
+          -f {{ (redis_release_dir + '/compose.override.yml') | quote }}
+          exec -T redis redis-cli LATENCY LATEST
+          >> {{ redis_diagnostics_file | quote }}
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Fetch Redis diagnostics
+      ansible.builtin.fetch:
+        src: "{{ redis_diagnostics_file }}"
+        dest: "{{ results_dir }}/{{ load_test_run_id }}/redis-info.txt"
+        flat: true
+
+- name: Collect App1 and App2 logs for the same Run ID
+  hosts: app_nodes
+  become: true
+  vars:
+    app_release_dir: "/opt/albam-mate/releases/{{ release_sha }}/{{ deployment_role }}"
+    app_log_file: "/tmp/albam-mate-load-{{ load_test_run_id }}-{{ deployment_role }}.log"
+    load_generator_host: "{{ groups['load_generators'][0] }}"
+  tasks:
+    - name: Require the load-generator start timestamp
+      ansible.builtin.assert:
+        that:
+          - hostvars[load_generator_host].load_test_started_at | default('') | length > 0
+          - deployment_role in ['app1', 'app2']
+
+    - name: Save Compose logs since the k6 start time
+      ansible.builtin.shell:
+        cmd: >-
+          set -o pipefail;
+          printf 'run_id=%s\nrelease_sha=%s\ndeployment_role=%s\n'
+          {{ load_test_run_id | quote }} {{ release_sha | quote }} {{ deployment_role | quote }}
+          > {{ app_log_file | quote }};
+          docker compose
+          --env-file /etc/albam-mate/{{ deployment_role }}.env
+          -f {{ (app_release_dir + '/compose.yml') | quote }}
+          -f {{ (app_release_dir + '/compose.override.yml') | quote }}
+          logs --no-color --timestamps
+          --since {{ hostvars[load_generator_host].load_test_started_at | quote }}
+          >> {{ app_log_file | quote }} 2>&1
+        executable: /bin/bash
+      register: app_log_collection
+      changed_when: false
+      failed_when: false
+
+    - name: Compress the App log before SSM transfer
+      ansible.builtin.command:
+        argv:
+          - gzip
+          - -f
+          - "{{ app_log_file }}"
+      changed_when: true
+
+    - name: Fetch the compressed App log
+      ansible.builtin.fetch:
+        src: "{{ app_log_file }}.gz"
+        dest: "{{ results_dir }}/{{ load_test_run_id }}/{{ deployment_role }}.log.gz"
+        flat: true
+
+    - name: Expand the App log in the local result bundle
+      ansible.builtin.shell:
+        cmd: >-
+          gzip -dc
+          {{ (results_dir + '/' + load_test_run_id + '/' + deployment_role + '.log.gz') | quote }}
+          >
+          {{ (results_dir + '/' + load_test_run_id + '/' + deployment_role + '.log') | quote }}
+        executable: /bin/bash
+      delegate_to: localhost
+      become: false
+      changed_when: true
+
+    - name: Remove the local compressed App log
+      ansible.builtin.file:
+        path: "{{ results_dir }}/{{ load_test_run_id }}/{{ deployment_role }}.log.gz"
+        state: absent
+      delegate_to: localhost
+      become: false
+
+    - name: Remove the temporary compressed App log
+      ansible.builtin.file:
+        path: "{{ app_log_file }}.gz"
+        state: absent
+
+    - name: Fail after fetching when App log collection failed
+      ansible.builtin.fail:
+        msg: "{{ deployment_role }} log collection failed with rc={{ app_log_collection.rc }}."
+      when: app_log_collection.rc != 0
+
+- name: Report the final k6 result after all logs are collected
+  hosts: load_generators
+  become: false
+  vars:
+    load_generator_host: "{{ groups['load_generators'][0] }}"
+  tasks:
+    - name: Fail the run when k6 reported a threshold violation
+      ansible.builtin.fail:
+        msg: >-
+          Run {{ load_test_run_id }} failed with k6 rc={{ hostvars[load_generator_host].k6_run.rc }}.
+          Results were collected in {{ results_dir }}/{{ load_test_run_id }}.
+      when: hostvars[load_generator_host].k6_run.rc != 0

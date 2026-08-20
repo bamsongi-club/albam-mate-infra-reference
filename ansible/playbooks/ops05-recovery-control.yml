@@ -1,0 +1,184 @@
+---
+- name: Control isolated OPS-05 recovery injections
+  hosts: postgres_nodes
+  become: true
+  vars:
+    postgres_release_dir: "/opt/albam-mate/releases/{{ release_sha }}/postgres"
+  tasks:
+    - name: Require a bounded recovery action and isolated target
+      ansible.builtin.assert:
+        that:
+          - load_test_access_enabled | bool
+          - release_sha is match('^[0-9a-f]{40}$')
+          - ops05_recovery_action in ['notification-arm', 'notification-fail', 'notification-disarm', 'chat-arm', 'chat-disarm', 'waitqueue-arm', 'waitqueue-disarm']
+          - ops05_recovery_target is match('^[a-z0-9][a-z0-9._-]{0,79}$')
+
+    - name: Apply the isolated PostgreSQL recovery control
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          docker compose \
+            --env-file /etc/albam-mate/postgres.env \
+            -f {{ (postgres_release_dir + '/compose.yml') | quote }} \
+            -f {{ (postgres_release_dir + '/compose.override.yml') | quote }} \
+            exec -T postgres sh -c \
+            'exec psql -X --no-psqlrc -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v action="$1" -v target="$2"' \
+            _ {{ ops05_recovery_action | quote }} {{ ops05_recovery_target | quote }} <<'SQL'
+          BEGIN;
+
+          CREATE TABLE IF NOT EXISTS ops05_recovery_controls (
+              scope text PRIMARY KEY,
+              target text NOT NULL,
+              fail_until timestamp with time zone
+          );
+
+          CREATE TEMP TABLE ops05_recovery_request (
+              action text NOT NULL,
+              target text NOT NULL
+          ) ON COMMIT DROP;
+          INSERT INTO ops05_recovery_request (action, target)
+          VALUES (:'action', :'target');
+
+          SELECT pg_advisory_xact_lock(hashtext('ops05-recovery-control'));
+
+          DO $control$
+          DECLARE
+              requested_action text;
+              requested_target text;
+              target_room_id bigint;
+              operation_time timestamp with time zone;
+          BEGIN
+              SELECT action, target INTO STRICT requested_action, requested_target
+              FROM ops05_recovery_request;
+              IF requested_action = 'notification-arm' THEN
+                  EXECUTE 'CREATE SEQUENCE IF NOT EXISTS ops05_notification_failure_seq';
+                  PERFORM setval('ops05_notification_failure_seq', 1, false);
+                  INSERT INTO ops05_recovery_controls (scope, target, fail_until)
+                  VALUES ('notification', requested_target, NULL)
+                  ON CONFLICT (scope) DO UPDATE
+                  SET target = EXCLUDED.target, fail_until = NULL;
+              ELSIF requested_action = 'notification-fail' THEN
+                  SELECT id INTO STRICT target_room_id
+                  FROM rooms
+                  WHERE title = format('k6-notification-%s', requested_target);
+                  operation_time := clock_timestamp();
+                  INSERT INTO notification_outbox_events (
+                      event_type, room_id, occurred_at, recorded_at, status, available_at)
+                  VALUES (
+                      'PARTICIPATION_JOINED', target_room_id, operation_time,
+                      operation_time, 'PENDING', operation_time);
+              ELSIF requested_action = 'notification-disarm' THEN
+                  DELETE FROM ops05_recovery_controls WHERE scope = 'notification';
+              ELSIF requested_action = 'chat-arm' THEN
+                  INSERT INTO ops05_recovery_controls (scope, target, fail_until)
+                  VALUES ('chat', requested_target, NULL)
+                  ON CONFLICT (scope) DO UPDATE
+                  SET target = EXCLUDED.target, fail_until = NULL;
+              ELSIF requested_action = 'chat-disarm' THEN
+                  DELETE FROM ops05_recovery_controls WHERE scope = 'chat';
+              ELSIF requested_action = 'waitqueue-arm' THEN
+                  INSERT INTO ops05_recovery_controls (scope, target, fail_until)
+                  VALUES ('waitqueue', requested_target, NULL)
+                  ON CONFLICT (scope) DO UPDATE
+                  SET target = EXCLUDED.target, fail_until = NULL;
+              ELSIF requested_action = 'waitqueue-disarm' THEN
+                  DELETE FROM ops05_recovery_controls WHERE scope = 'waitqueue';
+              ELSE
+                  RAISE EXCEPTION 'unsupported OPS-05 recovery action';
+              END IF;
+          END
+          $control$;
+
+          CREATE OR REPLACE FUNCTION ops05_fail_notification_insert()
+          RETURNS trigger LANGUAGE plpgsql AS $function$
+          BEGIN
+              IF EXISTS (
+                  SELECT 1
+                  FROM ops05_recovery_controls control
+                  JOIN notification_outbox_events event ON event.id = NEW.source_event_id
+                  JOIN rooms room ON room.id = event.room_id
+                  WHERE control.scope = 'notification'
+                    AND room.title = format('k6-notification-%s', control.target)
+                    AND nextval('ops05_notification_failure_seq') = 1
+              ) THEN
+                  RAISE EXCEPTION 'OPS-05 controlled notification relay failure';
+              END IF;
+              RETURN NEW;
+          END
+          $function$;
+
+          CREATE OR REPLACE FUNCTION ops05_fail_chat_insert()
+          RETURNS trigger LANGUAGE plpgsql AS $function$
+          BEGIN
+              IF EXISTS (
+                  SELECT 1
+                  FROM ops05_recovery_controls control
+                  JOIN chat_k6_fixture_registry registry
+                    ON registry.run_id = control.target
+                   AND registry.resource_type = 'ROOM'
+                  JOIN chat_rooms chat_room ON chat_room.room_id = registry.resource_id
+                  WHERE control.scope = 'chat'
+                    AND chat_room.id = NEW.chat_room_id
+                    AND NEW.client_message_id NOT LIKE format('k6-%s-seed-%%', control.target)
+              ) THEN
+                  RAISE EXCEPTION 'OPS-05 controlled chat write failure';
+              END IF;
+              RETURN NEW;
+          END
+          $function$;
+
+          CREATE OR REPLACE FUNCTION ops05_fail_waitqueue_promotion()
+          RETURNS trigger LANGUAGE plpgsql AS $function$
+          BEGIN
+              IF EXISTS (
+                  SELECT 1
+                  FROM ops05_recovery_controls control
+                  JOIN rooms room ON room.id = NEW.room_id
+                  JOIN room_waitlists waitlist
+                    ON waitlist.room_id = NEW.room_id
+                   AND waitlist.user_id = NEW.user_id
+                  WHERE control.scope = 'waitqueue'
+                    AND room.title LIKE format('ROOM-K6 %s %%', control.target)
+              ) THEN
+                  RAISE EXCEPTION 'OPS-05 controlled waiting queue promotion failure';
+              END IF;
+              RETURN NEW;
+          END
+          $function$;
+
+          DO $triggers$
+          DECLARE
+              requested_action text;
+          BEGIN
+              SELECT action INTO STRICT requested_action FROM ops05_recovery_request;
+              IF requested_action IN ('notification-arm', 'notification-disarm') THEN
+                  EXECUTE 'DROP TRIGGER IF EXISTS ops05_notification_failure ON notifications';
+                  IF requested_action = 'notification-arm' THEN
+                      EXECUTE 'CREATE TRIGGER ops05_notification_failure '
+                          'BEFORE INSERT ON notifications FOR EACH ROW '
+                          'EXECUTE FUNCTION ops05_fail_notification_insert()';
+                  END IF;
+              ELSIF requested_action IN ('chat-arm', 'chat-disarm') THEN
+                  EXECUTE 'DROP TRIGGER IF EXISTS ops05_chat_failure ON chat_messages';
+                  IF requested_action = 'chat-arm' THEN
+                      EXECUTE 'CREATE TRIGGER ops05_chat_failure '
+                          'BEFORE INSERT ON chat_messages FOR EACH ROW '
+                          'EXECUTE FUNCTION ops05_fail_chat_insert()';
+                  END IF;
+              ELSIF requested_action IN ('waitqueue-arm', 'waitqueue-disarm') THEN
+                  EXECUTE 'DROP TRIGGER IF EXISTS ops05_waitqueue_failure ON room_waitlists';
+                  EXECUTE 'DROP TRIGGER IF EXISTS ops05_waitqueue_failure ON participations';
+                  IF requested_action = 'waitqueue-arm' THEN
+                      EXECUTE 'CREATE TRIGGER ops05_waitqueue_failure '
+                          'BEFORE INSERT OR UPDATE ON participations FOR EACH ROW '
+                          'EXECUTE FUNCTION ops05_fail_waitqueue_promotion()';
+                  END IF;
+              END IF;
+          END
+          $triggers$;
+
+          COMMIT;
+          SQL
+        executable: /bin/bash
+      changed_when: true
+      no_log: true
