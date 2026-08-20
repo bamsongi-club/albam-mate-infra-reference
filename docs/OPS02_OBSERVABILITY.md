@@ -124,7 +124,7 @@ recovery`를 순서대로 실행한다. 같은 Run ID가 이미 있으면 재실
 {
   "schemaVersion": 1,
   "environment": "perf",
-  "stackId": "perf-jiho",
+  "stackId": "reference-demo",
   "release": "0123456789abcdef0123456789abcdef01234567",
   "startedAt": "2026-08-18T00:00:00Z",
   "finishedAt": "2026-08-18T00:20:00Z",
@@ -142,7 +142,7 @@ python3 scripts/collect-ops02-evidence.py \
   --manifest .run/ops02-manifest.json \
   --output-dir .run/ops02-evidence \
   --region ap-northeast-2 \
-  --log-group /albam-mate/perf/perf-jiho/ops02/nginx-timing \
+  --log-group /albam-mate/perf/reference-demo/ops02/nginx-timing \
   --operations-contract .run/ops02/ops02-20260819-01/operations-contract.json
 ```
 

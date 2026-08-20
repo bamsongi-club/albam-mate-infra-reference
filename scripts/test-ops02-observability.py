@@ -34,7 +34,7 @@ class Ops02ObservabilityTest(unittest.TestCase):
         return {
             "schemaVersion": 1,
             "environment": "performance",
-            "stackId": "perf-jiho",
+            "stackId": "reference-demo",
             "release": "a" * 40,
             "startedAt": "2026-08-18T00:00:00Z",
             "finishedAt": "2026-08-18T00:20:00Z",
@@ -52,7 +52,7 @@ class Ops02ObservabilityTest(unittest.TestCase):
             2,
             {
                 "environment": "performance",
-                "stackId": "perf-jiho",
+                "stackId": "reference-demo",
                 "service": "postgres",
                 "role": "postgres",
                 "instanceId": "i-0123456789abcdef0",
@@ -61,7 +61,7 @@ class Ops02ObservabilityTest(unittest.TestCase):
         ).decode("ascii")
 
         self.assertEqual(
-            "albam.postgresql.waiting_locks:2.000000|g|#environment:performance,stackId:perf-jiho,"
+            "albam.postgresql.waiting_locks:2.000000|g|#environment:performance,stackId:reference-demo,"
             "service:postgres,role:postgres,instanceId:i-0123456789abcdef0,release:" + "a" * 40,
             payload,
         )
@@ -112,7 +112,7 @@ class Ops02ObservabilityTest(unittest.TestCase):
             app1_addresses={"172.30.1.2"},
             app2_addresses={"10.0.2.20"},
             deployment={
-                "environment": "performance", "stackId": "perf-jiho", "instanceId": "i-app1", "release": "a" * 40
+                "environment": "performance", "stackId": "reference-demo", "instanceId": "i-app1", "release": "a" * 40
             },
         )
 
@@ -129,7 +129,7 @@ class Ops02ObservabilityTest(unittest.TestCase):
             "routeGroup": "api", "status": 200, "requestTimeSeconds": 0.1,
             "upstreamResponseTimeSeconds": 0.1, "upstreamAddress": "203.0.113.4:8080",
         }
-        deployment = {"environment": "performance", "stackId": "perf-jiho", "instanceId": "i-app1", "release": "a" * 40}
+        deployment = {"environment": "performance", "stackId": "reference-demo", "instanceId": "i-app1", "release": "a" * 40}
         self.assertIsNone(nginx.sanitize_record(raw, app1_addresses={"172.30.1.2"}, app2_addresses={"10.0.2.20"}, deployment=deployment))
         raw["method"] = "GET"
         raw["upstreamAddress"] = "10.0.2.20:8080"
@@ -146,7 +146,7 @@ class Ops02ObservabilityTest(unittest.TestCase):
         self.assertEqual(sum(len(scopes) for scopes in collector.CLASSIC_SCOPES.values()), len(sql))
         for query in (*promql.values(), *sql.values()):
             self.assertIn("a" * 40, query)
-            self.assertIn("perf-jiho", query)
+            self.assertIn("reference-demo", query)
             self.assertNotIn("threshold", query.lower())
             self.assertNotIn("sla", query.lower())
         for query in promql.values():
@@ -220,12 +220,12 @@ class Ops02ObservabilityTest(unittest.TestCase):
         manifest = self.manifest()
         client = mock.Mock()
         client.describe_alarms.return_value = {
-            "MetricAlarms": [{"AlarmName": "albam-mate-perf-jiho-app1-memory", "StateValue": "OK"}]
+            "MetricAlarms": [{"AlarmName": "albam-mate-reference-demo-app1-memory", "StateValue": "OK"}]
         }
         client.describe_alarm_history.return_value = {"AlarmHistoryItems": []}
         contract = {
             "stackId": manifest["stackId"],
-            "suppressedAlarmNames": ["albam-mate-perf-jiho-app1-memory"],
+            "suppressedAlarmNames": ["albam-mate-reference-demo-app1-memory"],
         }
 
         alarms = collector.query_alarms(client, contract, manifest)
@@ -285,7 +285,7 @@ class Ops02ObservabilityTest(unittest.TestCase):
                 run_dir.mkdir()
                 manifest = {
                     "runId": run_id,
-                    "stackId": "perf-jiho",
+                    "stackId": "reference-demo",
                     "scenario": "ops02-latency-saturation.js",
                     "releaseSha": app_sha,
                     "backendImage": "backend@sha256:" + "1" * 64,
@@ -329,7 +329,7 @@ class Ops02ObservabilityTest(unittest.TestCase):
                 run_dir = results / f"ops02-invalid-{phase}"
                 run_dir.mkdir()
                 (run_dir / "manifest.json").write_text(json.dumps({
-                    "runId": f"ops02-invalid-{phase}", "stackId": "perf-jiho",
+                    "runId": f"ops02-invalid-{phase}", "stackId": "reference-demo",
                     "scenario": "ops02-latency-saturation.js", "releaseSha": app_sha,
                     "fixtureUserCount": 100, "notificationBacklog": {},
                     "scenarioEnvironment": {"OPS02_PHASE": phase, "ALBAM_MATE_RELEASE": app_sha},

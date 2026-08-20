@@ -38,7 +38,7 @@ class AwsCliBackendCredentialTest(unittest.TestCase):
                 "--guard",
                 "active",
                 "--confirm-stack-id",
-                "perf-jiho",
+                "reference-demo",
                 "--",
                 "bash",
                 "run.sh",
@@ -97,12 +97,12 @@ class AwsCliBackendCredentialTest(unittest.TestCase):
         backend._run.assert_called_once_with(
             "ssm",
             "delete-parameter",
-            {"Name": "/albam-mate/ops/perf-jiho/state"},
+            {"Name": "/albam-mate/ops/reference-demo/state"},
         )
 
     def test_observability_verification_emits_fresh_probe_on_both_app_nodes(self) -> None:
         value = contract_mapping()
-        value["applicationLogGroups"] = ["/albam-mate/perf/perf-jiho/app1", "/albam-mate/perf/perf-jiho/app2"]
+        value["applicationLogGroups"] = ["/albam-mate/perf/reference-demo/app1", "/albam-mate/perf/reference-demo/app2"]
         value["metricChecks"] = []
         backend = AwsCliBackend(Contract.from_mapping(value))
         calls: list[tuple[str, str, Mapping[str, Any]]] = []
@@ -140,13 +140,13 @@ def contract_mapping() -> dict[str, Any]:
         "accountId": "123456789012",
         "region": "ap-northeast-2",
         "environment": "perf",
-        "stackId": "perf-jiho",
-        "stateParameterName": "/albam-mate/ops/perf-jiho/state",
-        "lockTableName": "albam-mate-perf-jiho-operations-lock",
+        "stackId": "reference-demo",
+        "stateParameterName": "/albam-mate/ops/reference-demo/state",
+        "lockTableName": "albam-mate-reference-demo-operations-lock",
         "receiptBucketName": "albam-mate-test-operations-receipts",
-        "receiptPrefix": "receipts/v1/perf/perf-jiho",
+        "receiptPrefix": "receipts/v1/perf/reference-demo",
         "alertsTopicArn": "arn:aws:sns:ap-northeast-2:123456789012:ops",
-        "overdueScheduleName": "albam-mate-perf-jiho-planned-stop-overdue",
+        "overdueScheduleName": "albam-mate-reference-demo-planned-stop-overdue",
         "schedulerRoleArn": "arn:aws:iam::123456789012:role/scheduler",
         "suppressedAlarmNames": ["status", "memory"],
         "alertCycleAlarmNames": ["status", "memory", "ops04-cost-warning"],
@@ -161,7 +161,7 @@ def contract_mapping() -> dict[str, Any]:
             {
                 "namespace": "CWAgent",
                 "metricName": "mem_used_percent",
-                "dimensions": {"InstanceId": "i-app1", "StackId": "perf-jiho", "Role": "app-a"},
+                "dimensions": {"InstanceId": "i-app1", "StackId": "reference-demo", "Role": "app-a"},
             }
         ],
     }
@@ -170,12 +170,12 @@ def contract_mapping() -> dict[str, Any]:
 def state_mapping(state: str, *, receipt_id: str = "previous") -> dict[str, Any]:
     return OperationState(
         environment="perf",
-        stack_id="perf-jiho",
+        stack_id="reference-demo",
         release=RELEASE,
         state=state,
         declared_at="2026-08-16T10:00:00Z",
         planned_until="2026-08-17T10:00:00Z" if state == STATE_PLANNED_STOP else None,
-        actor_arn="arn:aws:sts::123456789012:assumed-role/operator/jiho",
+        actor_arn="arn:aws:sts::123456789012:assumed-role/operator/reference-operator",
         receipt_id=receipt_id,
     ).to_mapping()
 
@@ -210,8 +210,8 @@ class FakeBackend:
     def identity(self) -> Mapping[str, str]:
         return {
             "Account": "123456789012",
-            "Arn": "arn:aws:sts::123456789012:assumed-role/operator/jiho",
-            "UserId": "operator:jiho",
+            "Arn": "arn:aws:sts::123456789012:assumed-role/operator/reference-operator",
+            "UserId": "operator:reference-operator",
         }
 
     def acquire_transition_lock(self, owner_token: str, expires_at: int) -> None:
@@ -256,7 +256,7 @@ class FakeBackend:
     def upsert_schedule(self, planned_until: str, receipt_id: str) -> None:
         self._event("upsert-schedule")
         self.schedule = {
-            "name": "albam-mate-perf-jiho-planned-stop-overdue",
+            "name": "albam-mate-reference-demo-planned-stop-overdue",
             "plannedUntil": planned_until,
             "state": "ENABLED",
             "receiptId": receipt_id,
@@ -335,7 +335,7 @@ class ContractTest(unittest.TestCase):
 
     def test_contract_rejects_wrong_state_namespace(self) -> None:
         value = contract_mapping()
-        value["stateParameterName"] = "/albam-mate/perf/perf-jiho/state"
+        value["stateParameterName"] = "/albam-mate/perf/reference-demo/state"
         with self.assertRaisesRegex(OpsError, "State parameter must be"):
             Contract.from_mapping(value)
 
@@ -502,7 +502,7 @@ class RestartTest(unittest.TestCase):
         backend.instances = {role: "stopped" for role in START_ORDER}
         backend.alarms = {"status": False, "memory": False}
         backend.schedule = {
-            "name": "albam-mate-perf-jiho-planned-stop-overdue",
+            "name": "albam-mate-reference-demo-planned-stop-overdue",
             "plannedUntil": "2026-08-17T10:00:00Z",
             "state": "ENABLED",
         }

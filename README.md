@@ -149,12 +149,12 @@ ansible-playbook playbooks/site.yml --check
 
 ```bash
 ./run.sh ops status
-./run.sh ops initialize-active --confirm-stack-id perf-jiho
-./run.sh ops plan-stop --planned-until 2026-08-21T03:00:00Z --confirm-stack-id perf-jiho
-./run.sh ops extend --planned-until 2026-08-22T03:00:00Z --confirm-stack-id perf-jiho
-./run.sh ops restart --confirm-stack-id perf-jiho
-./run.sh ops recover --confirm-stack-id perf-jiho
-./run.sh ops verify-alert-cycle --alarm-name albam-mate-perf-jiho-app-a-status --confirm-stack-id perf-jiho
+./run.sh ops initialize-active --confirm-stack-id reference-demo
+./run.sh ops plan-stop --planned-until 2026-08-21T03:00:00Z --confirm-stack-id reference-demo
+./run.sh ops extend --planned-until 2026-08-22T03:00:00Z --confirm-stack-id reference-demo
+./run.sh ops restart --confirm-stack-id reference-demo
+./run.sh ops recover --confirm-stack-id reference-demo
+./run.sh ops verify-alert-cycle --alarm-name albam-mate-reference-demo-app-a-status --confirm-stack-id reference-demo
 ```
 
 `initialize-active`와 계획 종료 전 검증, `restart`·`recover`는 동일 release의 컨테이너 health, 최근 CloudWatch metric과 release log 도착을 확인한다. `operations_log_group_names`가 비어 있거나 #730의 실제 로그 수집이 도착하지 않으면 `ACTIVE` 전환 전에 실패한다. 계획 종료는 SSM state·초과 Scheduler·alarm action을 기록하고 재조회한 뒤 App2 → App1 → Redis → PostgreSQL 순으로 멈춘다. 첫 EC2 중지 전 실패는 `ACTIVE`로 rollback하며, 중지 도중 실패는 실제 resource와 `PLANNED_STOP`을 유지한다. 재기동 실패는 실행 중인 서버를 자동으로 다시 끄거나 `ACTIVE`라고 선언하지 않는다.

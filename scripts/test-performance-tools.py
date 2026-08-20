@@ -79,7 +79,7 @@ class PerformanceToolTest(unittest.TestCase):
                 strict_collection_errors=True)
             self.assertTrue(any("예상 밖 수집 오류" in reason for reason in invalid))
 
-    def test_runner_uses_the_current_jiho_auth_notification_path(self):
+    def test_runner_uses_the_app_repo_auth_notification_path(self):
         runner = (Path(__file__).parents[1] / "run-auth-notification.sh").read_text(encoding="utf-8")
         self.assertIn('APP_LOAD_TEST_DIR="load-tests/k6/jiho"', runner)
         self.assertIn("${RELEASE_SHA}:${APP_LOAD_TEST_DIR}/${scenario}.js", runner)

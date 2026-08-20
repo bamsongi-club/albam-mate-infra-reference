@@ -1,7 +1,7 @@
 # key 의 마지막 경로를 자기 stack_id 로 바꾼다. 이것만 다르면 팀원끼리
 # state 가 섞이지 않는다.
 bucket       = "replace-with-bootstrap-state-bucket"
-key          = "albam-mate/perf/perf-jiho/terraform.tfstate"
+key          = "albam-mate/perf/reference-demo/terraform.tfstate"
 region       = "ap-northeast-2"
 encrypt      = true
 use_lockfile = true

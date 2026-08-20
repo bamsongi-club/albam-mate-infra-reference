@@ -28,12 +28,12 @@ variables {
   aws_account_id                 = "123456789012"
   availability_zones             = ["ap-northeast-2a", "ap-northeast-2c"]
   ami_id                         = "ami-0123456789abcdef0"
-  stack_id                       = "perf-notification-jiho"
-  owner                          = "jiho"
+  stack_id                       = "reference-notification"
+  owner                          = "reference-demo"
   domain                         = "notification"
   expires_at                     = "2026-08-08T20:00:00Z"
-  internal_zone_name             = "perf-notification-jiho.albam.internal"
-  ssm_parameter_prefix           = "/albam-mate/perf/perf-notification-jiho"
+  internal_zone_name             = "reference-notification.albam.internal"
+  ssm_parameter_prefix           = "/albam-mate/perf/reference-notification"
   operations_receipt_bucket_name = "albam-mate-test-operations-receipts"
   operations_lock_table_name     = "albam-mate-test-operations-lock"
   release_sha                    = "d317b5e60956e2f9a5fdc3e996bdcae9c551f32f"
@@ -78,7 +78,7 @@ run "test_window_closed" {
 
   assert {
     condition = (
-      local.operations_state_parameter_name == "/albam-mate/ops/perf-notification-jiho/state" &&
+      local.operations_state_parameter_name == "/albam-mate/ops/reference-notification/state" &&
       length(local.planned_stop_suppressed_alarm_names) == 26 &&
       length(local.alert_cycle_alarm_names) == 26
     )
@@ -109,7 +109,7 @@ run "test_window_closed" {
   assert {
     condition = (
       output.operations_contract.schemaVersion == 1 &&
-      output.operations_contract.stackId == "perf-notification-jiho" &&
+      output.operations_contract.stackId == "reference-notification" &&
       output.operations_contract.lockTableName == var.operations_lock_table_name &&
       length(output.operations_contract.instances) == 4
     )
@@ -126,7 +126,7 @@ run "test_window_closed" {
 
   assert {
     condition = (
-      local.operations_contract_parameter_name == "/albam-mate/ops/perf-notification-jiho/contract" &&
+      local.operations_contract_parameter_name == "/albam-mate/ops/reference-notification/contract" &&
       output.operations_contract_parameter_name == local.operations_contract_parameter_name &&
       aws_ssm_parameter.operations_contract.name == local.operations_contract_parameter_name
     )
@@ -135,7 +135,7 @@ run "test_window_closed" {
 
   assert {
     condition = (
-      aws_cloudwatch_log_group.ops02_nginx_timing.name == "/albam-mate/perf/perf-notification-jiho/ops02/nginx-timing" &&
+      aws_cloudwatch_log_group.ops02_nginx_timing.name == "/albam-mate/perf/reference-notification/ops02/nginx-timing" &&
       output.operations_contract.ops02NginxLogGroup == aws_cloudwatch_log_group.ops02_nginx_timing.name &&
       output.ops02_nginx_timing_log_group == aws_cloudwatch_log_group.ops02_nginx_timing.name
     )
@@ -144,7 +144,7 @@ run "test_window_closed" {
 
   assert {
     condition = (
-      aws_cloudwatch_log_group.ops03_events.name == "/albam-mate/perf/perf-notification-jiho/ops03/events" &&
+      aws_cloudwatch_log_group.ops03_events.name == "/albam-mate/perf/reference-notification/ops03/events" &&
       aws_cloudwatch_log_group.ops03_events.retention_in_days == 14 &&
       output.operations_contract.ops03EventsLogGroup == aws_cloudwatch_log_group.ops03_events.name &&
       output.ops03_events_log_group == aws_cloudwatch_log_group.ops03_events.name &&
@@ -176,8 +176,8 @@ run "test_window_closed" {
 
   assert {
     condition = (
-      !contains(output.operations_contract.alertCycleAlarmNames, "albam-mate-perf-notification-jiho-ops04-cost-warning") &&
-      !contains(output.operations_contract.suppressedAlarmNames, "albam-mate-perf-notification-jiho-ops04-cost-warning") &&
+      !contains(output.operations_contract.alertCycleAlarmNames, "albam-mate-reference-notification-ops04-cost-warning") &&
+      !contains(output.operations_contract.suppressedAlarmNames, "albam-mate-reference-notification-ops04-cost-warning") &&
       strcontains(local.ops04_cost_warning_alarm_promql, "increase") &&
       strcontains(local.ops04_cost_warning_alarm_promql, "> 0")
     )

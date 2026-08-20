@@ -23,7 +23,7 @@ class ContainerObserverTest(unittest.TestCase):
             1,
             {
                 "environment": "performance",
-                "stackId": "perf-jiho",
+                "stackId": "reference-demo",
                 "service": "spring",
                 "role": "app1",
                 "instanceId": "i-0123456789abcdef0",
@@ -32,7 +32,7 @@ class ContainerObserverTest(unittest.TestCase):
         ).decode("ascii")
 
         self.assertEqual(
-            "albam.container.running:1|g|#environment:performance,stackId:perf-jiho,"
+            "albam.container.running:1|g|#environment:performance,stackId:reference-demo,"
             "service:spring,role:app1,instanceId:i-0123456789abcdef0,release:" + "a" * 40,
             payload,
         )
