@@ -128,9 +128,10 @@ run "test_window_closed" {
     condition = (
       local.operations_contract_parameter_name == "/albam-mate/ops/reference-notification/contract" &&
       output.operations_contract_parameter_name == local.operations_contract_parameter_name &&
-      aws_ssm_parameter.operations_contract.name == local.operations_contract_parameter_name
+      aws_ssm_parameter.operations_contract.name == local.operations_contract_parameter_name &&
+      aws_ssm_parameter.operations_contract.tier == "Advanced"
     )
-    error_message = "The least-privilege CLI must read the current operations contract from its dedicated SSM parameter."
+    error_message = "The least-privilege CLI must read the current operations contract from its dedicated Advanced SSM parameter."
   }
 
   assert {

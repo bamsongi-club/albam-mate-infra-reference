@@ -49,6 +49,9 @@ Public IPv4를 쓰는 대신 보안 그룹을 유일한 경계로 두고 좁게 
   route에만 씁니다. 자기 공인 IP는 `curl -s https://checkip.amazonaws.com`으로 확인하실 수 있습니다.
 - 장기 Access Key를 만들지 않습니다. 짧은 수명의 SSO profile 또는 역할을 씁니다.
 - 비밀값은 저장소가 아니라 SSM SecureString에 둡니다. 배포 시점에 `--with-decryption`으로만 읽습니다.
+- 운영 CLI가 읽는 단일 JSON 계약은 alarm 목록까지 포함해 Standard SSM Parameter의 4 KB 한도를 넘을 수 있어
+  Advanced tier String으로 둡니다. 계약을 분할하는 대신 하나의 읽기·권한 경계를 유지하는 선택이며, Advanced
+  Parameter 비용은 단기 스택의 운영 비용으로 함께 고려합니다.
 - PostgreSQL·Redis 데이터는 루트 볼륨과 분리한 암호화 EBS에 저장합니다.
 - 상태를 바꾸는 운영 명령과 `apply`·`deploy`·`destroy`는 스택 전용 DynamoDB 잠금을 조건부로 획득합니다.
   다른 변경이 진행 중이면 AWS 리소스를 바꾸기 전에 실패합니다.

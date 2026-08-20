@@ -83,6 +83,7 @@ resource "aws_sns_topic_subscription" "operations_email" {
 resource "aws_ssm_parameter" "operations_contract" {
   name  = local.operations_contract_parameter_name
   type  = "String"
+  tier  = "Advanced"
   value = jsonencode(local.operations_contract)
 
   tags = merge(local.common_tags, {
