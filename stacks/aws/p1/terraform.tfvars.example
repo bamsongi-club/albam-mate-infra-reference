@@ -8,7 +8,9 @@ owner    = "reference-demo"
 domain   = "notification"
 
 # 깜빡하고 안 내렸을 때 태그만 보고 알아볼 수 있게 남긴다. 자동 삭제는 하지 않는다.
-expires_at = "2026-08-08T20:00:00Z"
+# 지금 시점 기준으로 직접 채운다. 러너는 최대 24시간 수명을 따로 강제한다.
+#   date -u -d '+8 hours' +%Y-%m-%dT%H:%M:%SZ
+expires_at = "REPLACE-WITH-RFC3339-UTC"
 
 # 팀원 전원이 같은 값을 써야 결과가 비교 가능하다.
 availability_zones = ["ap-northeast-2a", "ap-northeast-2c"]
@@ -36,7 +38,7 @@ app_port = 8080
 #              → 부하 발생기(c7g.large)를 안 만들어 비용을 아낀다.
 #
 # 내 IP 확인:  curl -s https://checkip.amazonaws.com
-# 청중도 접속해야 하면 ["0.0.0.0/0"] 을 쓴다. 끝나면 반드시 내린다.
+# 인터넷 전체 개방은 권장하지 않는다. 접속이 필요한 주소를 /32 로 하나씩 더한다.
 
 load_generator_enabled   = true
 load_test_access_enabled = true
@@ -50,7 +52,7 @@ operations_receipt_bucket_name = "replace-with-bootstrap-operations-receipt-buck
 operations_lock_table_name     = "replace-with-bootstrap-operations-lock-table"
 operations_alert_email         = null
 
-# #730의 CloudWatch Agent/log group 인프라가 배포되면 실제 group을 넣는다.
+# CloudWatch Agent/log group 인프라가 배포되면 실제 group을 넣는다.
 # 비어 있으면 restart가 ACTIVE 전환 전에 안전하게 실패한다.
 operations_log_group_names = []
 

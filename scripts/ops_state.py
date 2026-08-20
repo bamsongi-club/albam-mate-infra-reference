@@ -1261,7 +1261,7 @@ class AwsCliBackend:
             if not result.get("Datapoints"):
                 raise OpsError(f"No recent metric arrived for {check}")
         if not self.contract.application_log_groups:
-            raise OpsError("Application log groups are not configured; #730 observability dependency is incomplete")
+            raise OpsError("Application log groups are not configured; the log collection dependency is incomplete")
         probe_id = str(uuid.uuid4())
         for role in OBSERVABILITY_PROBE_ROLES:
             self._write_observability_probe(role, release, probe_id)

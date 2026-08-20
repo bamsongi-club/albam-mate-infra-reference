@@ -1,5 +1,9 @@
 # 인증·알림 성능 A/B 실행 계약
 
+> 규칙을 정의하는 **계약 문서**이며 완료된 측정 결과가 아닙니다. 이 저장소에는 이 캠페인의
+> 판정값이 들어 있지 않습니다. 실제로 측정까지 간 사례는 [OPS-02 사례](OPS02_CASE_STUDY.md)에,
+> 전체 맥락은 [저장소 홈](../README.md)에 있습니다.
+
 이 문서는 인증 처리량과 알림 relay 병목을 같은 release 계열·같은 인프라에서 비교하기 위한 실행 계약이다. 인프라 생성 성공이나 정적 검사는 측정 결과가 아니다. 각 단계는 `judgment.json`이 있는 유효 Run으로 완료한다.
 
 ## 변경 경계
@@ -89,3 +93,10 @@ campaign은 `0.5×`에서 `MIXED_HALF_SCALE_ACK=fixed-sequence`를 자동 설정
 - before/after의 시작 CPU credit 차이가 역할별 5 이하이고 수집 오류가 없다.
 - PASS/FAIL/INVALID와 실패 이유가 자동 판정과 원시 근거에서 일치한다.
 - teardown 후 EC2, EBS, EIP, VPC와 Terraform state 잔존 여부를 별도로 확인한다.
+
+## 이어서 읽기
+
+- [OPS-02 사례](OPS02_CASE_STUDY.md): 통제 주입과 phase 분리의 실제 적용
+- [설계 판단과 한계](DESIGN_DECISIONS.md): 한 번에 한 변수만 바꾸는 이유
+- [증거 상태](EVIDENCE_STATUS.md): 이 문서가 계약이지 측정 결과가 아닌 이유
+- [저장소 홈](../README.md): 배포 절차와 검증 범위

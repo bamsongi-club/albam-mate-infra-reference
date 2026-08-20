@@ -1,6 +1,10 @@
 # OPS-02 지연·포화 관측 경계
 
-이 문서는 앱 이슈 `#732`의 승인 T1~T3와 앱 PR `#799` merge
+> 규칙을 정의하는 **계약 문서**입니다. 무엇을 수집하고 무엇을 수집하지 않는지를 고정합니다.
+> 이 계약으로 실제 측정한 결과는 [OPS-02 사례](OPS02_CASE_STUDY.md)에, 전체 맥락은
+> [저장소 홈](../README.md)에 있습니다.
+
+이 문서는 앱 이슈 [albam-mate#732](https://github.com/bamsongi-club/albam-mate/issues/732)의 승인 T1~T3와 앱 PR [albam-mate#799](https://github.com/bamsongi-club/albam-mate/pull/799) merge
 `d45ac020cf689bed679a8d7f11ebdf956eb7a800`을 인프라 수집·조회 경계에 연결한다.
 구현·배포·실측·teardown 상태는 아래의 실행 결과에서 서로 분리해 기록한다.
 
@@ -220,3 +224,10 @@ bootstrap 소유 경계에는 state object 1개(3,701 bytes), receipt 3개(1,799
 PAY_PER_REQUEST lock table이 남는다. 공유 ECR 두 repository에는 전체 107 images, 약 6.04GB가 있고,
 이 Run의 앱 merge image 두 개가 약 174.3MB를 차지한다. 공유 release repository는 다른 배포가 참조할
 수 있어 이번 임시 stack teardown에서 삭제하지 않았다.
+
+## 이어서 읽기
+
+- [OPS-02 사례](OPS02_CASE_STUDY.md): 이 계약으로 실제 측정한 회차와 관측값
+- [OPS-03 관측 경계](OPS03_OBSERVABILITY.md): 실패·이상 계열의 계약
+- [증거 상태](EVIDENCE_STATUS.md): 항목별 사실 수준
+- [저장소 홈](../README.md): 배포 절차와 검증 범위

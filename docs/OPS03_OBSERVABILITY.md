@@ -1,6 +1,10 @@
 # OPS-03 실패·이상 관측 경계
 
-이 문서는 앱 이슈 `#733`의 최신 승인 T1~T3와 앱 PR `#840` merge
+> 규칙을 정의하는 **계약 문서**입니다. 이 계약은 아직 AWS에 배포·실측되지 않았습니다.
+> 현재 사실 수준은 [증거 상태](EVIDENCE_STATUS.md)에, 전체 맥락은
+> [저장소 홈](../README.md)에 있습니다.
+
+이 문서는 앱 이슈 [albam-mate#733](https://github.com/bamsongi-club/albam-mate/issues/733)의 최신 승인 T1~T3와 앱 PR [albam-mate#840](https://github.com/bamsongi-club/albam-mate/pull/840) merge
 `d317b5e60956e2f9a5fdc3e996bdcae9c551f32f`을 비공개 인프라 수집·경보·실측 경계에 연결한다.
 구현·자동 검증·AWS 배포·실측·teardown 상태는 서로 분리한다.
 
@@ -100,3 +104,10 @@ EC2·EBS·EIP·VPC·CloudWatch·Route 53·IAM·SNS와 stack-scoped SSM 잔존을
 - verified: 로컬 Python·Bash·Terraform 정적/계약 검증 범위만 기록한다.
 - deployed: 아직 AWS에 적용하지 않았다.
 - measured: 아직 실제 `OK → ALARM → OK`, SNS 수신과 teardown을 실행하지 않았다.
+
+## 이어서 읽기
+
+- [OPS-02 관측 경계](OPS02_OBSERVABILITY.md): 지연·포화 계열의 계약
+- [운영 CLI](OPERATIONS_CLI.md): alarm 검증과 receipt 절차
+- [증거 상태](EVIDENCE_STATUS.md): 항목별 사실 수준
+- [저장소 홈](../README.md): 배포 절차와 검증 범위

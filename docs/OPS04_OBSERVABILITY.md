@@ -1,6 +1,10 @@
 # OPS-04 AI 사용량·추정 비용 관측 경계
 
-이 문서는 앱 이슈 `#872`의 승인 T1~T6와 공개 가격 snapshot을 비공개 CloudWatch 관측에 연결하는 배포 경계를 정의한다. 구현·자동 검증·AWS 배포·실측·teardown 상태는 서로 분리한다.
+> 규칙을 정의하는 **계약 문서**입니다. 현재 판정은 `BLOCKED_REAPPROVAL`이라 배포할 수 없습니다.
+> 그 판단의 배경은 [설계 판단과 한계](DESIGN_DECISIONS.md)의 관측 절에, 전체 맥락은
+> [저장소 홈](../README.md)에 있습니다.
+
+이 문서는 앱 이슈 [albam-mate#872](https://github.com/bamsongi-club/albam-mate/issues/872)의 승인 T1~T6와 공개 가격 snapshot을 비공개 CloudWatch 관측에 연결하는 배포 경계를 정의한다. 구현·자동 검증·AWS 배포·실측·teardown 상태는 서로 분리한다.
 
 ## Dashboard와 가격 적격성
 
@@ -8,7 +12,7 @@
 
 가격 snapshot은 공개 앱 저장소 `docs/measurements/ops-04/`가 소유한다. 현재 앱 meter에는 cached input 여부와 요청별 272,000 input token 초과 여부를 판정할 bounded 신호가 없다. 따라서 aggregate token에 standard 요율을 곱한 숫자는 유효한 비용 추정이 아니며, 비용은 `NO_OBSERVATION`이다. 해당 신호가 준비되기 전에는 숫자 비용 query를 만들지 않는다.
 
-#872 승인 T1의 `outcome`은 #852가 실제로 고정한 bounded `status` tag를 뜻한다. 인프라는 별도 `outcome` label을 추정하거나 추가하지 않는다.
+앱 이슈 [albam-mate#872](https://github.com/bamsongi-club/albam-mate/issues/872) 승인 T1의 `outcome`은 [albam-mate#852](https://github.com/bamsongi-club/albam-mate/issues/852)가 실제로 고정한 bounded `status` tag를 뜻한다. 인프라는 별도 `outcome` label을 추정하거나 추가하지 않는다.
 
 ## 배포 차단 gate
 
@@ -48,9 +52,16 @@ terraform -chdir=stacks/aws/p1 test
 
 ## 현재 상태
 
-- planned: #872 승인 T1~T6와 공개 가격 snapshot을 고정했다.
+- planned: 앱 이슈 [albam-mate#872](https://github.com/bamsongi-club/albam-mate/issues/872) 승인 T1~T6와 공개 가격 snapshot을 고정했다.
 - implemented: 숫자 비용 오표시를 제거하고, 전체 P2 비용 인벤토리와 Terraform 배포 차단 gate를 구현했다.
 - verified: 로컬 Python·Terraform 정적/계약 검증 범위만 기록한다.
 - deployable: 가격 적격성·series·로그·query sample 조건 미충족으로 차단됐다.
 - deployed: 이번 변경을 AWS에 적용하지 않았다.
 - measured: 실제 metric 도착, 비용 재계산, SNS warning·복구와 teardown을 실행하지 않았다.
+
+## 이어서 읽기
+
+- [설계 판단과 한계](DESIGN_DECISIONS.md): 관측을 좁게 유지하는 이유
+- [OPS-03 관측 경계](OPS03_OBSERVABILITY.md): 실패·이상 계열의 계약
+- [증거 상태](EVIDENCE_STATUS.md): 항목별 사실 수준
+- [저장소 홈](../README.md): 배포 절차와 검증 범위
